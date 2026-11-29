@@ -710,28 +710,28 @@ SymbolicIndexingInterface.state_values(s::FakeArraySymbolicSystem) = s.u
 SymbolicIndexingInterface.parameter_values(s::FakeArraySymbolicSystem) = s.p
 SymbolicIndexingInterface.current_time(s::FakeArraySymbolicSystem) = nothing
 function SymbolicIndexingInterface.set_state!(s::FakeArraySymbolicSystem, val, idx)
-    set_state!(s.u, val, idx)
+    return set_state!(s.u, val, idx)
 end
 function SymbolicIndexingInterface.set_parameter!(s::FakeArraySymbolicSystem, val, idx)
-    set_parameter!(s.p, val, idx)
+    return set_parameter!(s.p, val, idx)
 end
 
 # index provider interface
 SymbolicIndexingInterface.is_variable(sys::FakeArraySymbolicSystem, sym) = false
 function SymbolicIndexingInterface.is_variable(sys::FakeArraySymbolicSystem, sym::UIndex)
-    sym.val ⊆ eachindex(sys.u)
+    return sym.val ⊆ eachindex(sys.u)
 end
 SymbolicIndexingInterface.variable_index(sys::FakeArraySymbolicSystem, sym) = sym.val
 
 SymbolicIndexingInterface.is_parameter(sys::FakeArraySymbolicSystem, sym) = false
 function SymbolicIndexingInterface.is_parameter(sys::FakeArraySymbolicSystem, sym::PIndex)
-    sym.val ⊆ eachindex(sys.p)
+    return sym.val ⊆ eachindex(sys.p)
 end
 SymbolicIndexingInterface.parameter_index(sys::FakeArraySymbolicSystem, sym) = sym.val
 
 SymbolicIndexingInterface.is_observed(sys::FakeArraySymbolicSystem, sym) = false
 function SymbolicIndexingInterface.is_observed(sys::FakeArraySymbolicSystem, sym::OIndex)
-    sym.val ⊆ eachindex(sys.p) ∩ eachindex(sys.u)
+    return sym.val ⊆ eachindex(sys.p) ∩ eachindex(sys.u)
 end
 SymbolicIndexingInterface.observed_array_axes(::FakeArraySymbolicSystem, sym::OIndex) =
     axes(sym.val)
@@ -752,7 +752,7 @@ sys = FakeArraySymbolicSystem(u, p)
 @test_throws MethodError collect(PIndex(1:5))
 @test_throws MethodError collect(OIndex(1:5))
 
-# assert batched handling if is_[variable,perameter,observable] returns true
+# assert batched handling if is_[variable,parameter,observable] returns true
 r = 1:10
 @test sys[UIndex(r)] == u[r]
 @test sys[PIndex(r)] == p[r]
@@ -777,6 +777,7 @@ end
     @test getu(sys, flattened)(sys) == expected
     @test axes(getu(sys, flattened)(sys)) == axes(idxs)
     @test getu(sys, OIndex(idxs))(sys) == expected
+    @test getu(sys, OIndex([1 3 5; 2 4 6], true))(sys) == [-3 -1 -5; -2 2 -6]
 
     timed = TimedArrayObservedSystem(sys)
     getter = getu(timed, flattened)
