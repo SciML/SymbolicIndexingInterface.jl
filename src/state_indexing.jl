@@ -473,11 +473,11 @@ function (nts::NamedTupleSetter)(prob, val)
     return _apply_setter(nts, _prepare_setter_values(nts, val), prob)
 end
 
-function _prepare_setter_values(nts::NamedTupleSetter, val::NamedTuple)
-    return _visit_named_setters(_prepare_setter_values, nts, val)
+function _prepare_setter_values(nts::NamedTupleSetter, val::NamedTuple, nested = false)
+    return _visit_named_setters(_prepare_nested_setter_values, nts, val)
 end
 
-function _prepare_setter_values(::NamedTupleSetter, val)
+function _prepare_setter_values(::NamedTupleSetter, val, nested = false)
     throw(ArgumentError("Named setter groups require a named tuple of values."))
 end
 

@@ -1,9 +1,9 @@
 using SymbolicIndexingInterface
 using Test
 
-struct SetterRecorder{S}
+struct SetterRecorder{S, P}
     sys::S
-    p::Vector{Int}
+    p::P
     u::Vector{Int}
     writes::Vector{Int}
     state_writes::Vector{Int}
@@ -28,8 +28,8 @@ function SymbolicIndexingInterface.finalize_parameters_hook!(prob::SetterRecorde
     return push!(prob.hooks, sym)
 end
 
-function new_recorder()
-    return SetterRecorder(SymbolCache([:x], [:a, :b, :c]), [1, 2, 3], [4], Int[], Int[], Any[])
+function new_recorder(p = [1, 2, 3])
+    return SetterRecorder(SymbolCache([:x], [:a, :b, :c]), p, [4], Int[], Int[], Any[])
 end
 
 @testset "Nested parameter setter shapes" begin
@@ -133,4 +133,36 @@ end
     setp(prob, [:a, :b])(prob, (-i for i in 1:2))
     @test prob.p == [-1, -2, 3]
     @test prob.writes == [1, 2]
+
+    prob = new_recorder()
+    empty!(evaluated)
+    values = ((push!(evaluated, i); -i) for i in 1:100)
+    @test_throws DimensionMismatch setp(prob, [:a, :b])(prob, values)
+    @test isempty(evaluated)
+    @test isempty(prob.writes)
+    @test isempty(prob.hooks)
+end
+
+@testset "Aliased nested setter values" begin
+    prob = new_recorder(Any[[9], 42, 0])
+    syms = (:b, [:a, :c])
+    setp(prob, syms)(prob, view(prob.p, 1:2))
+    @test prob.p == Any[42, [9], 42]
+    @test prob.writes == [2, 1, 3]
+    @test prob.hooks == [syms]
+end
+
+@testset "Empty setter groups" begin
+    prob = new_recorder()
+    @test_throws DimensionMismatch setp(prob, ())(prob, (1,))
+    @test_throws DimensionMismatch setu(prob, ())(prob, (1,))
+    @test isempty(prob.hooks)
+
+    setp(prob, ())(prob, ())
+    setu(prob, ())(prob, ())
+    @test prob.p == [1, 2, 3]
+    @test prob.u == [4]
+    @test isempty(prob.writes)
+    @test isempty(prob.state_writes)
+    @test prob.hooks == [()]
 end
