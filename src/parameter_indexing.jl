@@ -724,8 +724,15 @@ struct ParameterHookWrapper{S, O} <: AbstractSetIndexer
     original_index::O
 end
 
-function (phw::ParameterHookWrapper)(prob, args...)
-    res = phw.setter(prob, args...)
+function (phw::ParameterHookWrapper)(prob, val)
+    _validate_setter_values(phw, val)
+    return _apply_setter(phw, val, prob)
+end
+
+_validate_setter_values(phw::ParameterHookWrapper, val) = _validate_setter_values(phw.setter, val)
+
+function _apply_setter(phw::ParameterHookWrapper, val, prob)
+    res = _apply_setter(phw.setter, val, prob)
     finalize_parameters_hook!(prob, phw.original_index)
     return res
 end
@@ -736,6 +743,10 @@ end
 Return a function that takes a value provider and a value, and sets the parameter `sym`
 to that value. Note that `sym` can be an index, a symbolic variable, or an array/tuple of
 the aforementioned.
+
+For a group of setters, provide values with the same shape as the group. Tuples and
+vectors can be paired positionally, and a scalar number is assigned to every setter
+in the group. Shapes of nested groups are checked before any writes or hooks run.
 
 Requires that the value provider implement [`parameter_values`](@ref) and the returned
 collection be a mutable reference to the parameter object. In case `parameter_values`
@@ -777,11 +788,43 @@ struct MultipleSetters{S} <: AbstractSetIndexer
 end
 
 function (ms::MultipleSetters)(prob, val)
-    for (s!, v) in zip(ms.setters, val)
-        s!(prob, v)
+    _validate_setter_values(ms, val)
+    return _apply_setter(ms, val, prob)
+end
+
+_validate_setter_values(setter, val) = nothing
+_apply_setter(setter, val, prob) = setter(prob, val)
+
+_setter_values(val) = val
+_setter_values(val::Number) = Iterators.repeated(val)
+
+_setter_shape(val::AbstractArray) = size(val)
+_setter_shape(val::Union{Tuple, NamedTuple}) = (length(val),)
+
+function _check_setter_shape(setters, val)
+    expected = _setter_shape(setters)
+    actual = _setter_shape(val)
+    if actual != expected
+        throw(DimensionMismatch("Cannot assign values of shape $actual to setters of shape $expected."))
     end
     return
 end
+
+_check_setter_shape(setters, val::Number) = nothing
+
+function _visit_multiple_setters(visit, ms::MultipleSetters, val, args...)
+    for (setter, value) in zip(ms.setters, _setter_values(val))
+        visit(setter, value, args...)
+    end
+    return
+end
+
+function _validate_setter_values(ms::MultipleSetters, val)
+    _check_setter_shape(ms.setters, val)
+    return _visit_multiple_setters(_validate_setter_values, ms, val)
+end
+
+_apply_setter(ms::MultipleSetters, val, prob) = _visit_multiple_setters(_apply_setter, ms, val, prob)
 
 for (t1, t2) in [
         (ArraySymbolic, Any),

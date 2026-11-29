@@ -427,6 +427,8 @@ Return a function that takes a value provider and a value, and sets the the stat
 that value. Note that `sym` can be an index, a symbolic variable, or an array/tuple of the
 aforementioned.
 
+Groups of state and parameter setters follow the value shape rules of [`setp`](@ref).
+
 Requires that the value provider implement [`state_values`](@ref) and the returned
 collection be a mutable reference to the state vector in the value provider. Alternatively,
 if this is not possible or additional actions need to be performed when updating state,
@@ -466,11 +468,20 @@ struct NamedTupleSetter{S <: NamedTuple} <: AbstractSetIndexer
 end
 
 function (nts::NamedTupleSetter)(prob, val)
-    return _generated_setter(nts, prob, val)
+    _validate_setter_values(nts, val)
+    return _apply_setter(nts, val, prob)
 end
 
-@generated function _generated_setter(
-        nts::NamedTupleSetter{<:NamedTuple{N1}}, prob, val::NamedTuple{N2}
+function _validate_setter_values(nts::NamedTupleSetter, val)
+    return _visit_named_setters(_validate_setter_values, nts, val)
+end
+
+function _apply_setter(nts::NamedTupleSetter, val, prob)
+    return _visit_named_setters(_apply_setter, nts, val, prob)
+end
+
+@generated function _visit_named_setters(
+        visit, nts::NamedTupleSetter{<:NamedTuple{N1}}, val::NamedTuple{N2}, args...
     ) where {N1, N2}
     expr = Expr(:block)
     for (i, name) in enumerate(N2)
@@ -484,7 +495,7 @@ end
                 )
             )
         end
-        push!(expr.args, :(nts.setter[$idx](prob, val[$i])))
+        push!(expr.args, :(visit(nts.setter[$idx], val[$i], args...)))
     end
     return expr
 end
