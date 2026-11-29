@@ -429,7 +429,7 @@ for (sym, val, check_inference) in [
     @test getter(fs) == val
 end
 
-struct NonMarkovianWrapper{S <: SymbolCache}
+struct NonMarkovianWrapper{S}
     sys::S
 end
 
@@ -795,6 +795,13 @@ end
     @test getter(sol, 2) == [-1 3; 3 2]
     @test getter(ProblemState(; u, p, t = 4)) == [1 3; 2 6]
     @test saved == [expected, [-1 3; 3 2]]
+
+    history = _ -> 3
+    history_sol = ClosureHistorySolution(sol.u, p, sol.t, history)
+    history_getter = getu(NonMarkovianWrapper(timed), flattened)
+    @test history_getter(ProblemState(; u, p, t = 0, h = history)) == [0 2; 1 5]
+    @test history_getter(history_sol) == [[0 2; 1 5], [2 6; 6 5]]
+    @test history_getter(history_sol, 2) == [2 6; 6 5]
 end
 
 struct CollectableObservation
@@ -809,4 +816,38 @@ SymbolicIndexingInterface.is_observed(::SymbolCache, ::CollectableObservation) =
     sym = CollectableObservation([:(x1 - 2p1) :(x3 - 2p3); :(x2 - 2p2) :(x4 - 2p4)])
     point = ProblemState(; u = [1, 4, 3, 10], p = [2, 3, 2, 4])
     @test getu(sc, sym)(point) == [-3 -1; -2 2]
+end
+
+struct ParameterArrayObservationSystem{S}
+    sys::S
+end
+SymbolicIndexingInterface.symbolic_container(sys::ParameterArrayObservationSystem) = sys.sys
+SymbolicIndexingInterface.observed_array_axes(
+    ::ParameterArrayObservationSystem, sym::CollectableObservation
+) = axes(sym.elements)
+function SymbolicIndexingInterface.get_all_timeseries_indexes(
+        sys::ParameterArrayObservationSystem, sym::CollectableObservation
+    )
+    return get_all_timeseries_indexes(sys.sys, sym.elements)
+end
+function SymbolicIndexingInterface.observed(
+        ::ParameterArrayObservationSystem, ::CollectableObservation
+    )
+    error("Parameter-only observations use the parameter getter")
+end
+
+@testset "Array observations on a parameter timeseries" begin
+    sc = SymbolCache(
+        [:x], [:a, :b], :t;
+        timeseries_parameters = Dict(:b => ParameterTimeseriesIndex(1, 1))
+    )
+    sys = ParameterArrayObservationSystem(sc)
+    sym = CollectableObservation([:(a - b) :(a + b); :(2b) :(b^2)])
+    p0 = MixedTSParameterObject([7.0, 5.0])
+    b_ts = MixedTSDiffEqArray([0.0, 2.0], [[2.0], [5.0]])
+    ptc = ParameterTimeseriesCollection([b_ts], deepcopy(p0))
+    sol = MixedTSSolution(sys, [[0.0], [0.0]], [0.0, 1.0], p0, ptc)
+    getter = getu(sys, sym)
+    @test getter(sol) == [[5 9; 4 4], [2 12; 10 25]]
+    @test getter(sol, 2) == [2 12; 10 25]
 end
