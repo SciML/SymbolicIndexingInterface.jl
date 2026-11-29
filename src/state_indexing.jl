@@ -1,5 +1,5 @@
 Base.@propagate_inbounds function set_state!(sys, val, idx)
-    return state_values(sys)[idx] = val
+    return _checked_buffer(state_values, sys)[idx] = val
 end
 
 """

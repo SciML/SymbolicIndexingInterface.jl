@@ -31,9 +31,15 @@ Code above the barrier never sees the concrete parameter type. The default is a 
 call.
 """
 with_concrete_parameters(f, p, args...) = f(p, args...)
+
+# An inline boundary confines the propagated @inbounds context to the indexed access.
+@inline _checked_buffer(f, provider) = f(provider)
+
 Base.@propagate_inbounds parameter_values(arr::AbstractArray, i) = arr[i]
 Base.@propagate_inbounds parameter_values(arr::Tuple, i) = arr[i]
-Base.@propagate_inbounds parameter_values(prob, i) = parameter_values(parameter_values(prob), i)
+Base.@propagate_inbounds function parameter_values(prob, i)
+    return parameter_values(_checked_buffer(parameter_values, prob), i)
+end
 
 """
     get_parameter_timeseries_collection(valp)
@@ -78,7 +84,9 @@ function set_parameter! end
 Base.@propagate_inbounds function set_parameter!(sys::Union{AbstractArray, Tuple}, val, idx)
     return sys[idx] = val
 end
-Base.@propagate_inbounds set_parameter!(sys, val, idx) = set_parameter!(parameter_values(sys), val, idx)
+Base.@propagate_inbounds function set_parameter!(sys, val, idx)
+    return set_parameter!(_checked_buffer(parameter_values, sys), val, idx)
+end
 
 """
     finalize_parameters_hook!(valp, sym)
@@ -115,7 +123,7 @@ See: [`is_timeseries`](@ref)
 function state_values end
 
 state_values(arr::AbstractArray) = arr
-Base.@propagate_inbounds state_values(arr, i) = state_values(arr)[i]
+Base.@propagate_inbounds state_values(arr, i) = _checked_buffer(state_values, arr)[i]
 state_values(arr, ::Colon) = state_values(arr)
 
 """
