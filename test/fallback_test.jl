@@ -33,10 +33,15 @@ function SymbolicIndexingInterface.name_to_symbolic(::LookupAliasProvider, name:
     return name === :alias ? :x : nothing
 end
 
-struct LookupSymbol
-    name::Symbol
-    role::Symbol
+mutable struct LookupSymbol
+    const name::Symbol
+    const role::Symbol
 end
+
+function Base.isequal(left::LookupSymbol, right::LookupSymbol)
+    return left.name === right.name && left.role === right.role
+end
+Base.hash(value::LookupSymbol, h::UInt) = hash((value.name, value.role), h)
 
 SymbolicIndexingInterface.symbolic_type(::Type{LookupSymbol}) = ScalarSymbolic()
 SymbolicIndexingInterface.hasname(::LookupSymbol) = true
@@ -59,6 +64,11 @@ SymbolicIndexingInterface.all_symbols(provider::LookupProvider) = provider.symbo
     unknown = LookupSymbol(:x, :unknown)
     parameter = LookupSymbol(:x, :parameter)
     @test name_to_symbolic(LookupProvider([:(x + 1), unknown, unknown]), :x) === unknown
+
+    duplicate = LookupSymbol(:x, :unknown)
+    @test duplicate !== unknown
+    @test isequal(duplicate, unknown)
+    @test name_to_symbolic(LookupProvider([unknown, duplicate]), :x) === unknown
 
     message = ArgumentError("Multiple symbolic values have the name :x.")
     @test_throws message name_to_symbolic(LookupProvider([unknown, parameter]), :x)
