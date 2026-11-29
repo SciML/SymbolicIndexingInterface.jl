@@ -289,3 +289,43 @@ end
     @test newbuf.updates == 1
     @test buf.updates == 0
 end
+
+
+@testset "`remake_buffer` recovery with single-pass indices" begin
+    sys = SymbolCache([:x])
+    buf = sparsevec([7.1, 2.0])
+    newbuf = remake_buffer(sys, buf, Iterators.Stateful([:x]), (6,))
+    @test newbuf isa SparseVector{Int}
+    @test newbuf == [6, 2]
+    @test buf == [7.1, 2.0]
+end
+
+@testset "`remake_buffer` recovery with a mask index" begin
+    sys = SymbolCache(Dict(:x => BitVector([true, false, true])))
+    newbuf = remake_buffer(sys, [7.1, 2.0, 9.1], (:x,), ([6, 8],))
+    @test newbuf isa Vector{Int}
+    @test newbuf == [6, 2, 8]
+end
+
+mutable struct ChangeCountingBuffer{T} <: AbstractVector{T}
+    data::Vector{T}
+    changes::Int
+end
+Base.size(b::ChangeCountingBuffer) = size(b.data)
+Base.getindex(b::ChangeCountingBuffer, i::Int) = b.data[i]
+Base.setindex!(b::ChangeCountingBuffer, v, i::Int) = setindex!(b.data, v, i)
+Base.similar(b::ChangeCountingBuffer, ::Type{T}) where {T} = ChangeCountingBuffer(zeros(T, length(b)), 0)
+function SymbolicIndexingInterface.set_parameter!(b::ChangeCountingBuffer, val, idx)
+    if idx == 1 && b.data[idx] != val
+        b.changes += 1
+    end
+    return b.data[idx] = val
+end
+
+@testset "`remake_buffer` recovery keeps convertible values" begin
+    sys = SymbolCache([:x], [:a, :b])
+    buf = ChangeCountingBuffer([7.0, 2.1], 0)
+    newbuf = remake_buffer(sys, buf, (:a, :b), (7, 6))
+    @test newbuf == [7, 6]
+    @test newbuf.changes == 0
+end

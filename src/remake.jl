@@ -41,13 +41,10 @@ function remake_buffer(sys, oldbuffer::AbstractArray, idxs, vals)
         end
 
         newbuffer = similar(oldbuffer, elT)
-        try
+        if eltype(oldbuffer) === elT
             copyto!(newbuffer, oldbuffer)
-        catch err
-            err isa InexactError || rethrow()
-            # An old value does not fit in `elT`. That is fine if it is being replaced.
-            newbuffer = similar(oldbuffer, elT)
-            _copy_unreplaced!(newbuffer, oldbuffer, sys, idxs)
+        else
+            newbuffer, idxs = _copy_for_remake!(newbuffer, oldbuffer, sys, idxs)
         end
         for (k, v) in zip(idxs, vals)
             is_variable(sys, k) || is_parameter(sys, k) || continue
@@ -65,8 +62,24 @@ function remake_buffer(sys, oldbuffer::AbstractArray, idxs, vals)
     return newbuffer
 end
 
-# Copy the elements of `oldbuffer` which `idxs` does not replace.
-function _copy_unreplaced!(newbuffer, oldbuffer, sys, idxs)
+# Copy into a buffer with a different element type. Also returns the indices to apply,
+# since recovering from an `InexactError` reads them twice.
+function _copy_for_remake!(newbuffer, oldbuffer, sys, idxs)
+    try
+        copyto!(newbuffer, oldbuffer)
+        return newbuffer, idxs
+    catch err
+        err isa InexactError || rethrow()
+    end
+    # `idxs` may be a single-pass iterator
+    indices = collect(idxs)
+    newbuffer = similar(oldbuffer, eltype(newbuffer))
+    _copy_convertible!(newbuffer, oldbuffer, sys, indices)
+    return newbuffer, indices
+end
+
+# Copy every element which converts. Only elements replaced by `idxs` may fail to.
+function _copy_convertible!(newbuffer, oldbuffer, sys, idxs)
     linear = LinearIndices(oldbuffer)
     replaced = Set{Int}()
     for k in idxs
@@ -77,12 +90,15 @@ function _copy_unreplaced!(newbuffer, oldbuffer, sys, idxs)
         else
             continue
         end
-        for j in (i isa AbstractArray ? i : (i,))
-            push!(replaced, linear[j])
-        end
+        # `i` may be a scalar index, a collection of indices or a mask
+        union!(replaced, linear[i])
     end
     for j in eachindex(IndexLinear(), oldbuffer)
-        j in replaced || (newbuffer[j] = oldbuffer[j])
+        try
+            newbuffer[j] = oldbuffer[j]
+        catch err
+            err isa InexactError && j in replaced || rethrow()
+        end
     end
     return newbuffer
 end
