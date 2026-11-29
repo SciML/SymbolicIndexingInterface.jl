@@ -783,8 +783,10 @@ end
     getter = getu(timed, flattened)
     @test getter(ProblemState(; u, p, t = 0)) == expected
     sol = FakeSolution(timed, [u, [2.0, 8.0, 6.0, 9.0]], p, [0, 1])
-    @test getter(sol) == [expected, [-1 3; 3 2]]
+    saved = getter(sol)
     @test getter(sol, 2) == [-1 3; 3 2]
+    @test getter(ProblemState(; u, p, t = 4)) == [1 3; 2 6]
+    @test saved == [expected, [-1 3; 3 2]]
 end
 
 struct CollectableObservation
