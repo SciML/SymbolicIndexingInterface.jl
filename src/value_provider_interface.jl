@@ -31,9 +31,9 @@ Code above the barrier never sees the concrete parameter type. The default is a 
 call.
 """
 with_concrete_parameters(f, p, args...) = f(p, args...)
-parameter_values(arr::AbstractArray, i) = arr[i]
-parameter_values(arr::Tuple, i) = arr[i]
-parameter_values(prob, i) = parameter_values(parameter_values(prob), i)
+Base.@propagate_inbounds parameter_values(arr::AbstractArray, i) = arr[i]
+Base.@propagate_inbounds parameter_values(arr::Tuple, i) = arr[i]
+Base.@propagate_inbounds parameter_values(prob, i) = parameter_values(parameter_values(prob), i)
 
 """
     get_parameter_timeseries_collection(valp)
@@ -75,10 +75,10 @@ See: [`parameter_values`](@ref)
 function set_parameter! end
 
 # Tuple only included for the error message
-function set_parameter!(sys::Union{AbstractArray, Tuple}, val, idx)
+Base.@propagate_inbounds function set_parameter!(sys::Union{AbstractArray, Tuple}, val, idx)
     return sys[idx] = val
 end
-set_parameter!(sys, val, idx) = set_parameter!(parameter_values(sys), val, idx)
+Base.@propagate_inbounds set_parameter!(sys, val, idx) = set_parameter!(parameter_values(sys), val, idx)
 
 """
     finalize_parameters_hook!(valp, sym)
@@ -115,7 +115,7 @@ See: [`is_timeseries`](@ref)
 function state_values end
 
 state_values(arr::AbstractArray) = arr
-state_values(arr, i) = state_values(arr)[i]
+Base.@propagate_inbounds state_values(arr, i) = state_values(arr)[i]
 state_values(arr, ::Colon) = state_values(arr)
 
 """
@@ -176,6 +176,9 @@ abstract type AbstractGetIndexer <: AbstractIndexer end
 abstract type AbstractStateGetIndexer <: AbstractGetIndexer end
 abstract type AbstractParameterGetIndexer <: AbstractGetIndexer end
 abstract type AbstractSetIndexer <: AbstractIndexer end
+
+const ScalarBufferIndex = Union{Int, CartesianIndex}
+_inbounds_indexer(indexer) = indexer
 
 (ai::AbstractStateGetIndexer)(prob) = ai(is_timeseries(prob), prob)
 (ai::AbstractStateGetIndexer)(prob, i) = ai(is_timeseries(prob), prob, i)

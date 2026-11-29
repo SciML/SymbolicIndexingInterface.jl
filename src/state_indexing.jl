@@ -1,9 +1,9 @@
-function set_state!(sys, val, idx)
+Base.@propagate_inbounds function set_state!(sys, val, idx)
     return state_values(sys)[idx] = val
 end
 
 """
-    getsym(indp, sym)
+    getsym(indp, sym; inbounds = false)
 
 Return a function that takes a value provider and returns the value of the symbolic
 variable `sym`. If `sym` is not an observed quantity, the returned function can also
@@ -24,30 +24,58 @@ relying on the above functions.
 If the value provider is a parameter timeseries object, the same rules apply as
 [`getp`](@ref). The difference here is that `sym` may also contain non-parameter symbols,
 and the values are always returned corresponding to the state timeseries.
+
+Set `inbounds = true` to permit eliding bounds checks for an `Int` or `CartesianIndex`
+read from the state or ordinary parameter buffer. The caller must ensure the resolved
+index is valid for every buffer read, including each selected solution sample. The
+solution's time selector, observed expressions, and collections of getters retain
+their usual checks.
 """
-function getsym(sys, sym)
+function getsym(sys, sym; inbounds = false)
     symtype = symbolic_type(sym)
     elsymtype = symbolic_type(eltype(sym))
-    return _getsym(sys, symtype, elsymtype, sym)
+    getter = _getsym(sys, symtype, elsymtype, sym)
+    return inbounds ? _inbounds_indexer(getter) : getter
 end
 
-struct GetStateIndex{I} <: AbstractStateGetIndexer
+struct GetStateIndex{I, Inbounds} <: AbstractStateGetIndexer
     idx::I
 end
-function (gsi::GetStateIndex)(::Timeseries, prob)
+GetStateIndex(idx::I) where {I} = GetStateIndex{I, false}(idx)
+function _inbounds_indexer(gsi::GetStateIndex{I}) where {I <: ScalarBufferIndex}
+    return GetStateIndex{I, true}(gsi.idx)
+end
+
+@inline _read_state_sample(gsi::GetStateIndex{I, true}, u) where {I} = @inbounds u[gsi.idx]
+
+function (gsi::GetStateIndex{I, Inbounds})(::Timeseries, prob) where {I, Inbounds}
+    if Inbounds
+        return _read_state_sample.((gsi,), state_values(prob))
+    end
     return getindex.(state_values(prob), (gsi.idx,))
 end
-function (gsi::GetStateIndex)(::Timeseries, prob, i::Union{Int, CartesianIndex})
+function (gsi::GetStateIndex{I, Inbounds})(
+        ::Timeseries, prob, i::Union{Int, CartesianIndex}
+    ) where {I, Inbounds}
+    if Inbounds
+        return _read_state_sample(gsi, state_values(prob, i))
+    end
     return getindex(state_values(prob, i), gsi.idx)
 end
-function (gsi::GetStateIndex)(::Timeseries, prob, i)
+function (gsi::GetStateIndex{I, Inbounds})(::Timeseries, prob, i) where {I, Inbounds}
+    if Inbounds
+        return _read_state_sample.((gsi,), state_values(prob, i))
+    end
     # Wrap `gsi.idx` in a 1-tuple so it broadcasts as a scalar across the
     # `state_values(prob, i)` collection. Without the wrap, an array-valued
     # `gsi.idx` (e.g. `Vector{Int}` from an array-symbolic) is broadcast
     # element-wise and errors with a shape mismatch against the time axis.
     return getindex.(state_values(prob, i), (gsi.idx,))
 end
-function (gsi::GetStateIndex)(::NotTimeseries, prob)
+function (gsi::GetStateIndex{I, Inbounds})(::NotTimeseries, prob) where {I, Inbounds}
+    if Inbounds
+        return @inbounds state_values(prob, gsi.idx)
+    end
     return state_values(prob, gsi.idx)
 end
 
@@ -421,7 +449,7 @@ end
 # setsym doesn't need the same `let` blocks to be inferred for some reason
 
 """
-    setsym(sys, sym)
+    setsym(sys, sym; inbounds = false)
 
 Return a function that takes a value provider and a value, and sets the the state `sym` to
 that value. Note that `sym` can be an index, a symbolic variable, or an array/tuple of the
@@ -432,18 +460,31 @@ collection be a mutable reference to the state vector in the value provider. Alt
 if this is not possible or additional actions need to be performed when updating state,
 [`set_state!`](@ref) can be defined. This function does not work on types for which
 [`is_timeseries`](@ref) is [`Timeseries`](@ref).
+
+Set `inbounds = true` to permit eliding bounds checks for an `Int` or `CartesianIndex`
+write to the state or parameter buffer. The caller must ensure the resolved index is
+valid for the destination buffer on every call. Grouped setters retain their usual checks.
 """
-function setsym(sys, sym)
+function setsym(sys, sym; inbounds = false)
     symtype = symbolic_type(sym)
     elsymtype = symbolic_type(eltype(sym))
-    return _setsym(sys, symtype, elsymtype, sym)
+    setter = _setsym(sys, symtype, elsymtype, sym)
+    return inbounds ? _inbounds_indexer(setter) : setter
 end
 
-struct SetStateIndex{I} <: AbstractSetIndexer
+struct SetStateIndex{I, Inbounds} <: AbstractSetIndexer
     idx::I
 end
 
-function (ssi::SetStateIndex)(prob, val)
+SetStateIndex(idx::I) where {I} = SetStateIndex{I, false}(idx)
+function _inbounds_indexer(ssi::SetStateIndex{I}) where {I <: ScalarBufferIndex}
+    return SetStateIndex{I, true}(ssi.idx)
+end
+
+function (ssi::SetStateIndex{I, Inbounds})(prob, val) where {I, Inbounds}
+    if Inbounds
+        return @inbounds set_state!(prob, val, ssi.idx)
+    end
     return set_state!(prob, val, ssi.idx)
 end
 
