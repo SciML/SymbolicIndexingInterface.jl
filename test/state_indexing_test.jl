@@ -737,6 +737,10 @@ SymbolicIndexingInterface.observed_array_axes(::FakeArraySymbolicSystem, sym::OI
     axes(sym.val)
 function SymbolicIndexingInterface.observed(::FakeArraySymbolicSystem, sym::OIndex)
     return function (u, p)
+        if sym.flatten && ndims(sym.val) == 0
+            idx = sym.val[]
+            return u[idx] - 2p[idx]
+        end
         values = u[sym.val] - 2p[sym.val]
         return sym.flatten ? vec(values) : values
     end
@@ -778,6 +782,10 @@ end
     @test axes(getu(sys, flattened)(sys)) == axes(idxs)
     @test getu(sys, OIndex(idxs))(sys) == expected
     @test getu(sys, OIndex([1 3 5; 2 4 6], true))(sys) == [-3 -1 -5; -2 2 -6]
+    zero_dimensional = getu(sys, OIndex(fill(1), true))(sys)
+    @test zero_dimensional isa AbstractArray{Float64, 0}
+    @test axes(zero_dimensional) == ()
+    @test zero_dimensional[] == -3
 
     timed = TimedArrayObservedSystem(sys)
     getter = getu(timed, flattened)

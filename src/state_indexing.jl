@@ -423,6 +423,9 @@ function _getsym(sys, ::ArraySymbolic, ::SymbolicTypeTrait, sym)
             obs = observed(sys, sym)
             shaped_obs = function (args...)
                 values = obs(args...)
+                if isempty(array_axes) && !(values isa AbstractArray)
+                    return fill(values)
+                end
                 return axes(values) == array_axes ? values : reshape(values, array_axes)
             end
             if !timed

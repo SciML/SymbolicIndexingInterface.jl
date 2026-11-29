@@ -218,9 +218,10 @@ observed(indp, sym, states) = observed(symbolic_container(indp), sym, states)
 Opt into direct evaluation of an observed [`ArraySymbolic`](@ref) by returning its
 one-based axes as a tuple of `Base.OneTo` ranges. The callback from [`observed`](@ref)
 must return the same element values in column-major order as evaluation of
-`collect(sym)`. A differently shaped result must be a one-based array and is reshaped
-to the declared axes. Each result must remain valid after subsequent callback calls,
-since the getter retains the results for individual saved samples.
+`collect(sym)`. A differently shaped array result is reshaped to the declared axes
+and must be one-based. If the declared axes are `()`, a scalar result is wrapped in a
+zero-dimensional array. Each result must remain valid after subsequent callback
+calls, since the getter retains the results for individual saved samples.
 
 Returns `nothing` by default and respects the [`symbolic_container`](@ref) fallback.
 Without an opt-in, state indexing collects the symbolic array. Time-dependent state
