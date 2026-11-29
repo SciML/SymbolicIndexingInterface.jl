@@ -70,17 +70,43 @@ function SymbolicIndexingInterface.get_parameter_timeseries_collection(provider:
     return provider.timeseries
 end
 
-struct IndexedBoundsProvider
-    values::Vector{Int}
+struct IndexedBoundsProvider{V}
+    values::V
+    slot::Int
+    lookups::Base.RefValue{Int}
 end
 
-SymbolicIndexingInterface.state_values(provider::IndexedBoundsProvider, i) = provider.values[i]
-SymbolicIndexingInterface.parameter_values(provider::IndexedBoundsProvider, i) = provider.values[i + 1]
-function SymbolicIndexingInterface.set_state!(provider::IndexedBoundsProvider, value, i)
-    return provider.values[i] = value
+@inline function indexed_buffer(provider::IndexedBoundsProvider)
+    @boundscheck begin
+        provider.lookups[] += 1
+        checkbounds(1:1, provider.slot)
+    end
+    return provider.values
 end
-function SymbolicIndexingInterface.set_parameter!(provider::IndexedBoundsProvider, value, i)
-    return provider.values[i + 1] = value
+
+Base.@propagate_inbounds function SymbolicIndexingInterface.state_values(provider::IndexedBoundsProvider, i)
+    return indexed_buffer(provider)[i]
+end
+
+Base.@propagate_inbounds function SymbolicIndexingInterface.parameter_values(provider::IndexedBoundsProvider, i)
+    return indexed_buffer(provider)[i + 1]
+end
+
+Base.@propagate_inbounds function SymbolicIndexingInterface.set_state!(provider::IndexedBoundsProvider, value, i)
+    return indexed_buffer(provider)[i] = value
+end
+
+Base.@propagate_inbounds function SymbolicIndexingInterface.set_parameter!(provider::IndexedBoundsProvider, value, i)
+    return indexed_buffer(provider)[i + 1] = value
+end
+
+struct IndexedScalar
+    value::Int
+end
+
+SymbolicIndexingInterface.parameter_values(a::Vector{IndexedScalar}, i) = a[i].value + 100
+function SymbolicIndexingInterface.set_parameter!(a::Vector{Int}, value::IndexedScalar, i)
+    return a[i] = value.value + 100
 end
 
 function inbounds_control!(v)
@@ -105,8 +131,7 @@ end
     sys = SymbolCache([:x, :y], [:a, :b], :t)
     checks_mode = Base.JLOptions().check_bounds
     @testset "inbounds = $inbounds" for inbounds in (false, true)
-        expected = Int(checks_mode == 1 || (checks_mode == 0 && !inbounds))
-        lookup_checks = Int(checks_mode != 2)
+        expected = Int(checks_mode != 2)
         @testset "$accessor, $sym" for (accessor, sym, value, which) in (
                 (getp, :b, 4, :p), (getsym, :y, 2, :u), (getsym, :b, 4, :p),
             )
@@ -114,8 +139,8 @@ end
             @test accessor(sys, sym; inbounds)(provider) == value
             @test getproperty(provider, which).checks[] == expected
             @test getproperty(provider, which === :p ? :u : :p).checks[] == 0
-            @test provider.state_lookups[] == (which === :u ? lookup_checks : 0)
-            @test provider.parameter_lookups[] == (which === :p ? lookup_checks : 0)
+            @test provider.state_lookups[] == (which === :u ? expected : 0)
+            @test provider.parameter_lookups[] == (which === :p ? expected : 0)
         end
         @testset "$accessor, $sym" for (accessor, sym, u, p, finalized) in (
                 (setp, :b, [1, 2], [3, 9], [:b]), (setsym, :y, [1, 9], [3, 4], Symbol[]),
@@ -127,8 +152,8 @@ end
             @test provider.p.data == p
             @test provider.u.checks[] == (sym === :y ? expected : 0)
             @test provider.p.checks[] == (sym === :b ? expected : 0)
-            @test provider.state_lookups[] == (sym === :y ? lookup_checks : 0)
-            @test provider.parameter_lookups[] == (sym === :b ? lookup_checks : 0)
+            @test provider.state_lookups[] == (sym === :y ? expected : 0)
+            @test provider.parameter_lookups[] == (sym === :b ? expected : 0)
             @test provider.finalized == finalized
         end
         p = BoundsCountedArray([3, 4])
@@ -181,7 +206,7 @@ end
 
         sol = BoundsCountingSolution([[1, 10], [2, 20]], BoundsCountedArray([4, 5]))
         @test getp(sys, :b; inbounds)(sol, 2) == 5
-        @test sol.p.checks[] == expected
+        @test sol.p.checks[] == Int(checks_mode != 2)
     end
 
     if checks_mode != 2
@@ -190,9 +215,15 @@ end
         for invalid in (3, CartesianIndex(3), 2:3, [1, 3], trues(3))
             @test_throws BoundsError getter(sol, invalid)
         end
-        short = BoundsCountingSolution([BoundsCountedArray([1])], [4, 5])
-        @test_throws BoundsError getsym(sys, :y)(short, 1)
-        @test only(short.u).checks[] == 1
+        short = BoundsCountingSolution(BoundsCountedArray.([[1, 10], [2]]), [4, 5])
+        checked = getsym(sys, :y)
+        @test checked(short, 1) == 10
+        @test_throws BoundsError checked(short, 2)
+        @test short.u[2].checks[] == 1
+        @test_throws BoundsError checked(short)
+        for selector in (:, 1:2, [2, 1], trues(2))
+            @test_throws BoundsError checked(short, selector)
+        end
     end
 end
 
@@ -205,7 +236,7 @@ end
         getter = getp(sys, :a; inbounds)
         p = BoundsCountedArray([9])
         @test getter(p) == 9
-        @test p.checks[] == Int(checks_mode == 1 || (checks_mode == 0 && !inbounds))
+        @test p.checks[] == Int(checks_mode != 2)
 
         samples = BoundsCountedArray.([[7], [8]])
         timeseries = BoundsCountingSolution(samples, nothing)
@@ -221,13 +252,33 @@ end
 
 @testset "Custom indexed provider dispatch" begin
     sys = SymbolCache([:x], [:a], :t)
+    checks_mode = Base.JLOptions().check_bounds
     @testset "inbounds = $inbounds" for inbounds in (false, true)
-        provider = IndexedBoundsProvider([1, 2])
+        values = BoundsCountedArray([1, 2])
+        provider = IndexedBoundsProvider(values, 1, Ref(0))
         @test getsym(sys, :x; inbounds)(provider) == 1
         @test getp(sys, :a; inbounds)(provider) == 2
         setsym(sys, :x; inbounds)(provider, 7)
         setp(sys, :a; inbounds)(provider, 8)
-        @test provider.values == [7, 8]
+        @test values.data == [7, 8]
+        @test provider.lookups[] == values.checks[] == (checks_mode == 2 ? 0 : 4)
+
+        @test getp(sys, :a; inbounds)([IndexedScalar(1)]) == 101
+        p = [1]
+        setp(sys, :a; inbounds)(p, IndexedScalar(7))
+        @test p == [107]
+
+        if checks_mode != 2
+            invalid = IndexedBoundsProvider(values, 2, Ref(0))
+            values.checks[] = 0
+            @test_throws BoundsError getsym(sys, :x; inbounds)(invalid)
+            @test_throws BoundsError getp(sys, :a; inbounds)(invalid)
+            @test_throws BoundsError setsym(sys, :x; inbounds)(invalid, 3)
+            @test_throws BoundsError setp(sys, :a; inbounds)(invalid, 4)
+            @test invalid.lookups[] == 4
+            @test values.checks[] == 0
+            @test values.data == [7, 8]
+        end
     end
 end
 
@@ -237,7 +288,7 @@ end
     idx = CartesianIndex(2, 1)
     @testset "keywords = $keywords" for keywords in (NamedTuple(), (; inbounds = false), (; inbounds = true))
         inbounds = get(keywords, :inbounds, false)
-        expected = Int(checks_mode == 1 || (checks_mode == 0 && !inbounds))
+        expected = Int(checks_mode != 2)
         u = BoundsCountedArray([1 3; 2 4])
         p = BoundsCountedArray([5 7; 6 8])
         provider = BoundsCountingProvider(u, p, Symbol[])
@@ -263,5 +314,21 @@ end
         @test u.data == [1 3; 2 4]
         @test p.data == [5 7; 6 8]
         @test u.checks[] == p.checks[] == 2
+    end
+end
+
+@testset "Built-in scalar buffers" begin
+    sys = SymbolCache([:x], [:a], :t)
+    @testset "inbounds = $inbounds" for inbounds in (false, true)
+        u = [1.0, 2.0]
+        p = [3.0 5.0; 4.0 6.0]
+        idx = CartesianIndex(2, 1)
+        @test getsym(sys, 2; inbounds)(u) == 2.0
+        @test getp(sys, idx; inbounds)(p) == 4.0
+        @test getp(sys, 2; inbounds)((1, 3.5)) == 3.5
+        @test setsym(sys, 2; inbounds)(u, 7) == 7
+        @test setp(sys, idx; inbounds)(p, 8) == 8
+        @test u == [1.0, 7.0]
+        @test p == [3.0 5.0; 8.0 6.0]
     end
 end

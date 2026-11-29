@@ -35,11 +35,12 @@ apply:
 - A mix of timeseries and non-timeseries parameters: The function can _only_ be used on
   non-timeseries objects and will return the value of each parameter at in the object.
 
-Set `inbounds = true` to permit eliding the indexed read's bounds check for an `Int`
-or `CartesianIndex` into the ordinary parameter buffer. The caller must ensure the
-resolved index is valid for the buffer of every value provider passed to the getter.
-Observed expressions, parameter timeseries, and collections of getters retain their
-usual checks.
+Set `inbounds = true` to permit eliding an `Int` or `CartesianIndex` bounds check when
+the value provider is an `Array` or tuple of built-in machine numbers (`Bool`, fixed-width
+integers, `Float16`, `Float32`, `Float64`, or complex values of those floating-point
+types). The caller must ensure the resolved index is valid for each buffer passed to the
+getter. Custom providers, observed expressions, parameter histories, and collections of
+getters retain their usual checks.
 """
 function getp(sys, p; inbounds = false)
     symtype = symbolic_type(p)
@@ -69,7 +70,7 @@ function indexer_timeseries_index(gpi::GetParameterIndex{<:ParameterTimeseriesIn
 end
 @inline function _read_parameter_index(gpi::GetParameterIndex{I, Inbounds}, prob) where {I, Inbounds}
     if Inbounds
-        return @inbounds parameter_values(prob, gpi.idx)
+        return _scalar_inbounds(parameter_values, prob, gpi.idx)
     end
     return parameter_values(prob, gpi.idx)
 end
@@ -767,9 +768,10 @@ collection be a mutable reference to the parameter object. In case `parameter_va
 cannot return such a mutable reference, or additional actions need to be performed when
 updating parameters, [`set_parameter!`](@ref) must be implemented.
 
-Set `inbounds = true` to permit eliding bounds checks for an `Int` or `CartesianIndex`
-write. The caller must ensure the resolved index is valid for the parameter buffer on
-every call. The parameter finalization hook and grouped setters retain their usual checks.
+Set `inbounds = true` to permit eliding an `Int` or `CartesianIndex` bounds check when
+writing a built-in machine number into an `Array` of built-in machine numbers. The
+caller must ensure the resolved index is valid on every call. Custom providers, the
+parameter finalization hook, and grouped setters retain their usual checks.
 """
 function setp(sys, p; run_hook = true, inbounds = false)
     symtype = symbolic_type(p)
@@ -790,7 +792,7 @@ end
 
 function (spi::SetParameterIndex{I, Inbounds})(prob, val) where {I, Inbounds}
     if Inbounds
-        return @inbounds set_parameter!(prob, val, spi.idx)
+        return _scalar_inbounds(set_parameter!, prob, val, spi.idx)
     end
     return set_parameter!(prob, val, spi.idx)
 end

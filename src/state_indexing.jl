@@ -1,5 +1,5 @@
-Base.@propagate_inbounds function set_state!(sys, val, idx)
-    return _checked_buffer(state_values, sys)[idx] = val
+function set_state!(sys, val, idx)
+    return state_values(sys)[idx] = val
 end
 
 """
@@ -25,11 +25,11 @@ If the value provider is a parameter timeseries object, the same rules apply as
 [`getp`](@ref). The difference here is that `sym` may also contain non-parameter symbols,
 and the values are always returned corresponding to the state timeseries.
 
-Set `inbounds = true` to permit eliding bounds checks for an `Int` or `CartesianIndex`
-read from the state or ordinary parameter buffer. The caller must ensure the resolved
-index is valid for every buffer read, including each selected solution sample. The
-solution's time selector, observed expressions, and collections of getters retain
-their usual checks.
+Set `inbounds = true` to permit eliding an `Int` or `CartesianIndex` bounds check when
+reading an `Array` of built-in machine numbers directly or reading the state of a
+selected solution sample. The caller must ensure the resolved index is valid for every
+buffer read. Custom provider methods, solution time selection, observed expressions,
+and collections of getters retain their usual checks.
 """
 function getsym(sys, sym; inbounds = false)
     symtype = symbolic_type(sym)
@@ -74,7 +74,7 @@ function (gsi::GetStateIndex{I, Inbounds})(::Timeseries, prob, i) where {I, Inbo
 end
 function (gsi::GetStateIndex{I, Inbounds})(::NotTimeseries, prob) where {I, Inbounds}
     if Inbounds
-        return @inbounds state_values(prob, gsi.idx)
+        return _scalar_inbounds(state_values, prob, gsi.idx)
     end
     return state_values(prob, gsi.idx)
 end
@@ -461,9 +461,10 @@ if this is not possible or additional actions need to be performed when updating
 [`set_state!`](@ref) can be defined. This function does not work on types for which
 [`is_timeseries`](@ref) is [`Timeseries`](@ref).
 
-Set `inbounds = true` to permit eliding bounds checks for an `Int` or `CartesianIndex`
-write to the state or parameter buffer. The caller must ensure the resolved index is
-valid for the destination buffer on every call. Grouped setters retain their usual checks.
+Set `inbounds = true` to permit eliding an `Int` or `CartesianIndex` bounds check when
+writing a built-in machine number into an `Array` of built-in machine numbers. The
+caller must ensure the resolved index is valid for the destination buffer on every
+call. Custom providers and grouped setters retain their usual checks.
 """
 function setsym(sys, sym; inbounds = false)
     symtype = symbolic_type(sym)
@@ -483,7 +484,7 @@ end
 
 function (ssi::SetStateIndex{I, Inbounds})(prob, val) where {I, Inbounds}
     if Inbounds
-        return @inbounds set_state!(prob, val, ssi.idx)
+        return _scalar_inbounds(set_state!, prob, val, ssi.idx)
     end
     return set_state!(prob, val, ssi.idx)
 end
