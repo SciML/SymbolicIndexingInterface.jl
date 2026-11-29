@@ -61,6 +61,20 @@ SymbolicIndexingInterface.is_timeseries(::Type{<:BoundsCountingSolution}) = Time
 SymbolicIndexingInterface.state_values(sol::BoundsCountingSolution) = sol.u
 SymbolicIndexingInterface.parameter_values(sol::BoundsCountingSolution) = sol.p
 
+struct GuardedStateSample
+    values::Vector{Int}
+    available::Bool
+    guards::Base.RefValue{Int}
+end
+
+@inline function Base.getindex(sample::GuardedStateSample, i::Int)
+    @boundscheck begin
+        sample.guards[] += 1
+        sample.available || throw(ArgumentError("sample is unavailable"))
+    end
+    return sample.values[i]
+end
+
 struct CountedParameterHistory{P}
     timeseries::P
 end
@@ -187,7 +201,9 @@ end
     sys = SymbolCache([:x, :y], [:a, :b], :t)
     checks_mode = Base.JLOptions().check_bounds
     @testset "inbounds = $inbounds" for inbounds in (false, true)
-        expected = Int(checks_mode == 1 || (checks_mode == 0 && !inbounds))
+        expected = Int(checks_mode != 2)
+        getter = getsym(sys, :y; inbounds)
+        raw = BoundsCountingSolution([[1, 10], [2, 20], [3, 30]], [4, 5])
         @testset "$selector" for (selector, value, accessed) in (
                 (2, 20, [2]), (CartesianIndex(3), 30, [3]),
                 (BitVector([true, false, true]), [10, 30], [1, 3]),
@@ -195,14 +211,16 @@ end
             )
             samples = BoundsCountedArray.([[1, 10], [2, 20], [3, 30]])
             sol = BoundsCountingSolution(samples, BoundsCountedArray([4, 5]))
-            @test getsym(sys, :y; inbounds)(sol, selector) == value
+            @test getter(sol, selector) == value
             @test [u.checks[] for u in sol.u] == [i in accessed ? expected : 0 for i in 1:3]
             @test sol.p.checks[] == 0
+            @test getter(raw, selector) == value
         end
         samples = BoundsCountedArray.([[1, 10], [2, 20], [3, 30]])
         sol = BoundsCountingSolution(samples, [4, 5])
-        @test getsym(sys, :y; inbounds)(sol) == [10, 20, 30]
+        @test getter(sol) == [10, 20, 30]
         @test [u.checks[] for u in sol.u] == fill(expected, 3)
+        @test getter(raw) == [10, 20, 30]
 
         sol = BoundsCountingSolution([[1, 10], [2, 20]], BoundsCountedArray([4, 5]))
         @test getp(sys, :b; inbounds)(sol, 2) == 5
@@ -223,6 +241,25 @@ end
         @test_throws BoundsError checked(short)
         for selector in (:, 1:2, [2, 1], trues(2))
             @test_throws BoundsError checked(short, selector)
+        end
+    end
+end
+
+@testset "Custom solution sample guards" begin
+    sys = SymbolCache([:x], [:a], :t)
+    @testset "inbounds = $inbounds" for inbounds in (false, true)
+        good = GuardedStateSample([42], true, Ref(0))
+        bad = GuardedStateSample([99], false, Ref(0))
+        sol = BoundsCountingSolution([good, bad], [1])
+        getter = getsym(sys, :x; inbounds)
+        @test getter(sol, 1) == 42
+        if Base.JLOptions().check_bounds != 2
+            @test good.guards[] == 1
+            for selector in (2, CartesianIndex(2), 1:2, [2, 1], BitVector([false, true]), :)
+                @test_throws ArgumentError getter(sol, selector)
+            end
+            @test_throws ArgumentError getter(sol)
+            @test bad.guards[] == 7
         end
     end
 end
@@ -330,5 +367,30 @@ end
         @test setp(sys, idx; inbounds)(p, 8) == 8
         @test u == [1.0, 7.0]
         @test p == [3.0 5.0; 8.0 6.0]
+    end
+end
+
+if Base.JLOptions().check_bounds == 0
+    using InteractiveUtils: code_llvm
+
+    function compiled_bounds_guards(accessor, argtypes)
+        llvm = sprint(io -> code_llvm(io, accessor, argtypes; debuginfo = :none))
+        return count(r"\bcall[^\n]*bounds?_?error", llvm)
+    end
+
+    @testset "Native scalar bounds guards" begin
+        sys = SymbolCache([:x, :y], [:a, :b], :t)
+        for (factory, sym, args) in (
+                (getp, :b, (Vector{Float64},)), (getsym, :y, (Vector{Float64},)),
+                (setp, :b, (Vector{Float64}, Float64)), (setsym, :y, (Vector{Float64}, Float64)),
+            )
+            @test compiled_bounds_guards(factory(sys, sym), args) > 0
+            @test compiled_bounds_guards(factory(sys, sym; inbounds = true), args) == 0
+        end
+
+        sol = BoundsCountingSolution([[1.0, 2.0], [3.0, 4.0]], [1.0, 2.0])
+        args = (Timeseries, typeof(sol), Int)
+        @test compiled_bounds_guards(getsym(sys, :y), args) == 2
+        @test compiled_bounds_guards(getsym(sys, :y; inbounds = true), args) == 1
     end
 end

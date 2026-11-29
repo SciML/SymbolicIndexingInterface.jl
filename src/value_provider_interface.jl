@@ -191,7 +191,7 @@ const MachineNumber = Union{
 @inline _scalar_inbounds(f, provider, args...) = f(provider, args...)
 
 @inline function _scalar_inbounds(
-        ::Union{typeof(state_values), typeof(parameter_values)},
+        ::Union{typeof(state_values), typeof(parameter_values), typeof(getindex)},
         buffer::Array{<:MachineNumber}, idx::ScalarBufferIndex
     )
     return @inbounds buffer[idx]

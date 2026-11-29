@@ -26,10 +26,10 @@ If the value provider is a parameter timeseries object, the same rules apply as
 and the values are always returned corresponding to the state timeseries.
 
 Set `inbounds = true` to permit eliding an `Int` or `CartesianIndex` bounds check when
-reading an `Array` of built-in machine numbers directly or reading the state of a
-selected solution sample. The caller must ensure the resolved index is valid for every
-buffer read. Custom provider methods, solution time selection, observed expressions,
-and collections of getters retain their usual checks.
+reading an `Array` of built-in machine numbers directly or as a selected solution
+sample. The caller must ensure the resolved index is valid for every buffer read. Custom
+providers and sample arrays, solution time selection, observed expressions, and
+collections of getters retain their usual checks.
 """
 function getsym(sys, sym; inbounds = false)
     symtype = symbolic_type(sym)
@@ -46,7 +46,9 @@ function _inbounds_indexer(gsi::GetStateIndex{I}) where {I <: ScalarBufferIndex}
     return GetStateIndex{I, true}(gsi.idx)
 end
 
-@inline _read_state_sample(gsi::GetStateIndex{I, true}, u) where {I} = @inbounds u[gsi.idx]
+@inline function _read_state_sample(gsi::GetStateIndex{I, true}, u) where {I}
+    return _scalar_inbounds(getindex, u, gsi.idx)
+end
 
 function (gsi::GetStateIndex{I, Inbounds})(::Timeseries, prob) where {I, Inbounds}
     if Inbounds
