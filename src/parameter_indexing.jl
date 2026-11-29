@@ -725,11 +725,10 @@ struct ParameterHookWrapper{S, O} <: AbstractSetIndexer
 end
 
 function (phw::ParameterHookWrapper)(prob, val)
-    _validate_setter_values(phw, val)
-    return _apply_setter(phw, val, prob)
+    return _apply_setter(phw, _prepare_setter_values(phw, val), prob)
 end
 
-_validate_setter_values(phw::ParameterHookWrapper, val) = _validate_setter_values(phw.setter, val)
+_prepare_setter_values(phw::ParameterHookWrapper, val) = _prepare_setter_values(phw.setter, val)
 
 function _apply_setter(phw::ParameterHookWrapper, val, prob)
     res = _apply_setter(phw.setter, val, prob)
@@ -744,9 +743,10 @@ Return a function that takes a value provider and a value, and sets the paramete
 to that value. Note that `sym` can be an index, a symbolic variable, or an array/tuple of
 the aforementioned.
 
-For a group of setters, provide values with the same shape as the group. Tuples and
-vectors can be paired positionally, and a scalar number is assigned to every setter
-in the group. Shapes of nested groups are checked before any writes or hooks run.
+For a positional group of setters, provide values with the same shape as the group.
+Tuples and vectors can be paired by position. A scalar number fills a positional group
+of setters. Named groups require a named tuple of values. Shapes of nested groups are
+checked before any writes or hooks run.
 
 Requires that the value provider implement [`parameter_values`](@ref) and the returned
 collection be a mutable reference to the parameter object. In case `parameter_values`
@@ -788,43 +788,84 @@ struct MultipleSetters{S} <: AbstractSetIndexer
 end
 
 function (ms::MultipleSetters)(prob, val)
-    _validate_setter_values(ms, val)
-    return _apply_setter(ms, val, prob)
+    return _apply_setter(ms, _prepare_setter_values(ms, val), prob)
 end
 
-_validate_setter_values(setter, val) = nothing
+_prepare_setter_values(setter, val) = val
 _apply_setter(setter, val, prob) = setter(prob, val)
+
+_is_leaf_setter(::Type) = false
+_is_leaf_setter(::Type{<:SetParameterIndex}) = true
+_is_leaf_setter(::Type{<:ParameterHookWrapper{S}}) where {S} = _is_leaf_setter(S)
 
 _setter_values(val) = val
 _setter_values(val::Number) = Iterators.repeated(val)
 
+_materialize_setter_values(val::Union{AbstractArray, Tuple, NamedTuple, Number}, n) = val
+function _materialize_setter_values(val, n)
+    return _collect_setter_values(Base.IteratorSize(val), val, n)
+end
+
+_collect_setter_values(::Base.HasShape, val, n) = collect(val)
+_collect_setter_values(::Base.IteratorSize, val, n) = collect(Iterators.take(val, n + 1))
+
 _setter_shape(val::AbstractArray) = size(val)
 _setter_shape(val::Union{Tuple, NamedTuple}) = (length(val),)
+
+@noinline function _throw_setter_shape(expected, actual)
+    throw(DimensionMismatch("Cannot assign values of shape $actual to setters of shape $expected."))
+end
 
 function _check_setter_shape(setters, val)
     expected = _setter_shape(setters)
     actual = _setter_shape(val)
     if actual != expected
-        throw(DimensionMismatch("Cannot assign values of shape $actual to setters of shape $expected."))
+        _throw_setter_shape(expected, actual)
     end
     return
 end
 
 _check_setter_shape(setters, val::Number) = nothing
 
-function _visit_multiple_setters(visit, ms::MultipleSetters, val, args...)
+function _prepare_child_values(setters, values)
+    prepared = nothing
+    for (i, (setter, value)) in enumerate(zip(setters, values))
+        next_value = _prepare_setter_values(setter, value)
+        if next_value !== value
+            # Keep the original collection on the ordinary path and copy only to replay a consumed iterator.
+            if prepared === nothing
+                prepared = Any[value for value in values]
+            end
+            prepared[i] = next_value
+        end
+    end
+    return prepared === nothing ? values : prepared
+end
+
+_prepare_child_values(setters::Tuple, values::Tuple) = map(_prepare_setter_values, setters, values)
+
+function _prepare_child_values(setters, val::Number)
+    for setter in setters
+        _prepare_setter_values(setter, val)
+    end
+    return val
+end
+
+function _prepare_setter_values(ms::MultipleSetters, val)
+    values = _materialize_setter_values(val, length(ms.setters))
+    _check_setter_shape(ms.setters, values)
+    if _is_leaf_setter(eltype(ms.setters))
+        return values
+    end
+    return _prepare_child_values(ms.setters, values)
+end
+
+function _apply_setter(ms::MultipleSetters, val, prob)
     for (setter, value) in zip(ms.setters, _setter_values(val))
-        visit(setter, value, args...)
+        _apply_setter(setter, value, prob)
     end
     return
 end
-
-function _validate_setter_values(ms::MultipleSetters, val)
-    _check_setter_shape(ms.setters, val)
-    return _visit_multiple_setters(_validate_setter_values, ms, val)
-end
-
-_apply_setter(ms::MultipleSetters, val, prob) = _visit_multiple_setters(_apply_setter, ms, val, prob)
 
 for (t1, t2) in [
         (ArraySymbolic, Any),

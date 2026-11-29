@@ -6,6 +6,7 @@ struct SetterRecorder{S}
     p::Vector{Int}
     u::Vector{Int}
     writes::Vector{Int}
+    state_writes::Vector{Int}
     hooks::Vector{Any}
 end
 
@@ -18,11 +19,18 @@ function SymbolicIndexingInterface.set_parameter!(prob::SetterRecorder, val, idx
     return prob.p[idx] = val
 end
 
+function SymbolicIndexingInterface.set_state!(prob::SetterRecorder, val, idx)
+    push!(prob.state_writes, idx)
+    return prob.u[idx] = val
+end
+
 function SymbolicIndexingInterface.finalize_parameters_hook!(prob::SetterRecorder, sym)
     return push!(prob.hooks, sym)
 end
 
-new_recorder() = SetterRecorder(SymbolCache([:x], [:a, :b, :c]), [1, 2, 3], [4], Int[], Any[])
+function new_recorder()
+    return SetterRecorder(SymbolCache([:x], [:a, :b, :c]), [1, 2, 3], [4], Int[], Int[], Any[])
+end
 
 @testset "Nested parameter setter shapes" begin
     syms = (:a, [:b, :c])
@@ -59,6 +67,7 @@ end
     @test prob.p == [1, 2, 3]
     @test prob.u == [4]
     @test isempty(prob.writes)
+    @test isempty(prob.state_writes)
     @test isempty(prob.hooks)
 
     prob = new_recorder()
@@ -66,6 +75,7 @@ end
     @test prob.p == [-1, -2, -3]
     @test prob.u == [-4]
     @test prob.writes == [1, 2, 3]
+    @test prob.state_writes == [1]
     @test prob.hooks == [:a, :b, :c]
 end
 
@@ -85,6 +95,8 @@ end
     prob = new_recorder()
     setter = setu(prob, (:a, (state = :x, params = [:b, :c])))
     @test_throws DimensionMismatch setter(prob, (-1, (state = -4, params = [-2 -3])))
+    @test_throws ArgumentError setter(prob, 42)
+    @test_throws ArgumentError setp(prob, (param = :a,))(prob, 42)
     @test prob.p == [1, 2, 3]
     @test prob.u == [4]
     @test isempty(prob.writes)
@@ -95,4 +107,30 @@ end
     @test prob.u == [4]
     @test prob.writes == [1, 2, 3]
     @test prob.hooks == [:a, :b, :c]
+end
+
+@testset "Iterable multiple setter values" begin
+    for n in (1, 3)
+        prob = new_recorder()
+        syms = (:a, [:b, :c])
+        @test_throws DimensionMismatch setp(prob, syms)(prob, (-1, (-i for i in 2:(n + 1))))
+        @test prob.p == [1, 2, 3]
+        @test isempty(prob.writes)
+        @test isempty(prob.hooks)
+    end
+
+    prob = new_recorder()
+    syms = [:a, [:b, :c]]
+    evaluated = Int[]
+    values = Iterators.Stateful((push!(evaluated, i); -i) for i in 2:3)
+    setp(prob, syms)(prob, [-1, values])
+    @test prob.p == [-1, -2, -3]
+    @test prob.writes == [1, 2, 3]
+    @test prob.hooks == [syms]
+    @test evaluated == [2, 3]
+
+    prob = new_recorder()
+    setp(prob, [:a, :b])(prob, (-i for i in 1:2))
+    @test prob.p == [-1, -2, 3]
+    @test prob.writes == [1, 2]
 end

@@ -445,6 +445,8 @@ struct SetStateIndex{I} <: AbstractSetIndexer
     idx::I
 end
 
+_is_leaf_setter(::Type{<:SetStateIndex}) = true
+
 function (ssi::SetStateIndex)(prob, val)
     return set_state!(prob, val, ssi.idx)
 end
@@ -468,12 +470,15 @@ struct NamedTupleSetter{S <: NamedTuple} <: AbstractSetIndexer
 end
 
 function (nts::NamedTupleSetter)(prob, val)
-    _validate_setter_values(nts, val)
-    return _apply_setter(nts, val, prob)
+    return _apply_setter(nts, _prepare_setter_values(nts, val), prob)
 end
 
-function _validate_setter_values(nts::NamedTupleSetter, val)
-    return _visit_named_setters(_validate_setter_values, nts, val)
+function _prepare_setter_values(nts::NamedTupleSetter, val::NamedTuple)
+    return _visit_named_setters(_prepare_setter_values, nts, val)
+end
+
+function _prepare_setter_values(::NamedTupleSetter, val)
+    throw(ArgumentError("Named setter groups require a named tuple of values."))
 end
 
 function _apply_setter(nts::NamedTupleSetter, val, prob)
@@ -496,6 +501,9 @@ end
             )
         end
         push!(expr.args, :(visit(nts.setter[$idx], val[$i], args...)))
+    end
+    if isempty(args)
+        return :(NamedTuple{$N2}($(Expr(:tuple, expr.args...))))
     end
     return expr
 end
