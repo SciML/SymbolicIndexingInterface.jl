@@ -1,16 +1,16 @@
 using Test
 using SymbolicIndexingInterface
 
-struct BoundsCountedVector{T} <: AbstractVector{T}
-    data::Vector{T}
+struct BoundsCountedArray{T, N} <: AbstractArray{T, N}
+    data::Array{T, N}
     checks::Base.RefValue{Int}
 end
 
-BoundsCountedVector(data::Vector) = BoundsCountedVector(data, Ref(0))
-Base.size(v::BoundsCountedVector) = size(v.data)
-Base.IndexStyle(::Type{<:BoundsCountedVector}) = IndexLinear()
+BoundsCountedArray(data::Array) = BoundsCountedArray(data, Ref(0))
+Base.size(v::BoundsCountedArray) = size(v.data)
+Base.IndexStyle(::Type{<:BoundsCountedArray}) = IndexLinear()
 
-@inline function Base.getindex(v::BoundsCountedVector, i::Int)
+@inline function Base.getindex(v::BoundsCountedArray, i::Union{Int, CartesianIndex})
     @boundscheck begin
         v.checks[] += 1
         checkbounds(v, i)
@@ -18,7 +18,7 @@ Base.IndexStyle(::Type{<:BoundsCountedVector}) = IndexLinear()
     return @inbounds v.data[i]
 end
 
-@inline function Base.setindex!(v::BoundsCountedVector, value, i::Int)
+@inline function Base.setindex!(v::BoundsCountedArray, value, i::Union{Int, CartesianIndex})
     @boundscheck begin
         v.checks[] += 1
         checkbounds(v, i)
@@ -55,7 +55,7 @@ function inbounds_control!(v)
 end
 
 @testset "Bounds counter controls" begin
-    v = BoundsCountedVector([1, 2])
+    v = BoundsCountedArray([1, 2])
     checks_mode = Base.JLOptions().check_bounds
     @test v[2] == 2
     v[2] = 3
@@ -74,7 +74,7 @@ end
         @testset "$accessor, $sym" for (accessor, sym, value, which) in (
                 (getp, :b, 4, :p), (getsym, :y, 2, :u), (getsym, :b, 4, :p),
             )
-            provider = BoundsCountingProvider(BoundsCountedVector([1, 2]), BoundsCountedVector([3, 4]), Symbol[])
+            provider = BoundsCountingProvider(BoundsCountedArray([1, 2]), BoundsCountedArray([3, 4]), Symbol[])
             @test accessor(sys, sym; inbounds)(provider) == value
             @test getproperty(provider, which).checks[] == expected
             @test getproperty(provider, which === :p ? :u : :p).checks[] == 0
@@ -83,7 +83,7 @@ end
                 (setp, :b, [1, 2], [3, 9], [:b]), (setsym, :y, [1, 9], [3, 4], Symbol[]),
                 (setsym, :b, [1, 2], [3, 9], [:b]),
             )
-            provider = BoundsCountingProvider(BoundsCountedVector([1, 2]), BoundsCountedVector([3, 4]), Symbol[])
+            provider = BoundsCountingProvider(BoundsCountedArray([1, 2]), BoundsCountedArray([3, 4]), Symbol[])
             accessor(sys, sym; inbounds)(provider, 9)
             @test provider.u.data == u
             @test provider.p.data == p
@@ -91,11 +91,11 @@ end
             @test provider.p.checks[] == (sym === :b ? expected : 0)
             @test provider.finalized == finalized
         end
-        p = BoundsCountedVector([3, 4])
+        p = BoundsCountedArray([3, 4])
         @test getp(sys, 2; inbounds)(p) == 4
         @test p.checks[] == expected
 
-        provider = BoundsCountingProvider(BoundsCountedVector([1, 2]), p, Symbol[])
+        provider = BoundsCountingProvider(BoundsCountedArray([1, 2]), p, Symbol[])
         p.checks[] = 0
         setp(sys, :a; inbounds, run_hook = false)(provider, 8)
         @test p.data == [8, 4]
@@ -104,8 +104,8 @@ end
     end
 
     if checks_mode != 2
-        u = BoundsCountedVector([1, 2])
-        p = BoundsCountedVector([3, 4])
+        u = BoundsCountedArray([1, 2])
+        p = BoundsCountedArray([3, 4])
         provider = BoundsCountingProvider(u, p, Symbol[])
         @test_throws BoundsError getsym(sys, 3; inbounds = false)(provider)
         @test_throws BoundsError getp(sys, 3; inbounds = false)(provider)
@@ -128,13 +128,18 @@ end
                 (BitVector([true, false, true]), [10, 30], [1, 3]),
                 (2:3, [20, 30], [2, 3]), (:, [10, 20, 30], [1, 2, 3]),
             )
-            samples = BoundsCountedVector.([[1, 10], [2, 20], [3, 30]])
-            sol = BoundsCountingSolution(samples, BoundsCountedVector([4, 5]))
+            samples = BoundsCountedArray.([[1, 10], [2, 20], [3, 30]])
+            sol = BoundsCountingSolution(samples, BoundsCountedArray([4, 5]))
             @test getsym(sys, :y; inbounds)(sol, selector) == value
             @test [u.checks[] for u in sol.u] == [i in accessed ? expected : 0 for i in 1:3]
             @test sol.p.checks[] == 0
         end
-        sol = BoundsCountingSolution([[1, 10], [2, 20]], BoundsCountedVector([4, 5]))
+        samples = BoundsCountedArray.([[1, 10], [2, 20], [3, 30]])
+        sol = BoundsCountingSolution(samples, [4, 5])
+        @test getsym(sys, :y; inbounds)(sol) == [10, 20, 30]
+        @test [u.checks[] for u in sol.u] == fill(expected, 3)
+
+        sol = BoundsCountingSolution([[1, 10], [2, 20]], BoundsCountedArray([4, 5]))
         @test getp(sys, :b; inbounds)(sol, 2) == 5
         @test sol.p.checks[] == expected
     end
@@ -142,5 +147,43 @@ end
     if checks_mode != 2
         sol = BoundsCountingSolution([[1, 10], [2, 20]], [4, 5])
         @test_throws BoundsError getsym(sys, :y; inbounds = true)(sol, 3)
+        short = BoundsCountingSolution([BoundsCountedArray([1])], [4, 5])
+        @test_throws BoundsError getsym(sys, :y)(short, 1)
+        @test only(short.u).checks[] == 1
+    end
+end
+
+@testset "Cartesian buffer bounds checks" begin
+    sys = SymbolCache([:x, :y], [:a, :b], :t)
+    checks_mode = Base.JLOptions().check_bounds
+    idx = CartesianIndex(2, 1)
+    @testset "keywords = $keywords" for keywords in (NamedTuple(), (; inbounds = false), (; inbounds = true))
+        inbounds = get(keywords, :inbounds, false)
+        expected = Int(checks_mode == 1 || (checks_mode == 0 && !inbounds))
+        u = BoundsCountedArray([1 3; 2 4])
+        p = BoundsCountedArray([5 7; 6 8])
+        provider = BoundsCountingProvider(u, p, Symbol[])
+        @test getsym(sys, idx; keywords...)(provider) == 2
+        @test getp(sys, idx; keywords...)(provider) == 6
+        @test u.checks[] == p.checks[] == expected
+        setsym(sys, idx; keywords...)(provider, 9)
+        setp(sys, idx; run_hook = false, keywords...)(provider, 10)
+        @test u.data == [1 3; 9 4]
+        @test p.data == [5 7; 10 8]
+        @test u.checks[] == p.checks[] == 2 * expected
+    end
+
+    if checks_mode != 2
+        invalid = CartesianIndex(1, 3)
+        u = BoundsCountedArray([1 3; 2 4])
+        p = BoundsCountedArray([5 7; 6 8])
+        provider = BoundsCountingProvider(u, p, Symbol[])
+        @test_throws BoundsError getsym(sys, invalid)(provider)
+        @test_throws BoundsError getp(sys, invalid)(provider)
+        @test_throws BoundsError setsym(sys, invalid)(provider, 9)
+        @test_throws BoundsError setp(sys, invalid; run_hook = false)(provider, 10)
+        @test u.data == [1 3; 2 4]
+        @test p.data == [5 7; 6 8]
+        @test u.checks[] == p.checks[] == 2
     end
 end
