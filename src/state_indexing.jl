@@ -415,6 +415,23 @@ function _getsym(sys, ::ArraySymbolic, ::SymbolicTypeTrait, sym)
     elseif is_parameter(sys, sym)
         return getp(sys, sym)
     end
+    array_axes = observed_array_axes(sys, sym)
+    if array_axes isa Tuple{Vararg{Base.OneTo}} && is_observed(sys, sym)
+        timed = is_time_dependent(sys)
+        ts_idxs = timed ? get_all_timeseries_indexes(sys, sym) : nothing
+        if !timed || ContinuousTimeseries() in ts_idxs
+            obs = observed(sys, sym)
+            shaped_obs = function (args...)
+                values = obs(args...)
+                return axes(values) == array_axes ? values : reshape(values, array_axes)
+            end
+            if !timed
+                return TimeIndependentObservedFunction(shaped_obs)
+            end
+            idxs = length(ts_idxs) == 1 ? only(ts_idxs) : collect(ts_idxs)
+            return TimeDependentObservedFunction{is_markovian(sys)}(idxs, shaped_obs)
+        end
+    end
     return getsym(sys, collect(sym))
 end
 
