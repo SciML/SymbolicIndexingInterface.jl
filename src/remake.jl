@@ -30,6 +30,10 @@ also support indexes in `idxs`.
 function remake_buffer(sys, oldbuffer::AbstractArray, idxs, vals)
     # `similar` can change an `MArray` into a `SizedArray` for nonconcrete element types.
     if ArrayInterface.ismutable(oldbuffer) && !isa(oldbuffer, MArray)
+        # `vals` is read more than once, and may be a single-pass iterator
+        if !(vals isa Union{Tuple, AbstractArray})
+            vals = collect(vals)
+        end
         elT = Union{}
         for val in vals
             if val isa AbstractArray
@@ -44,7 +48,7 @@ function remake_buffer(sys, oldbuffer::AbstractArray, idxs, vals)
         if eltype(oldbuffer) === elT
             copyto!(newbuffer, oldbuffer)
         else
-            newbuffer, idxs = _copy_for_remake!(newbuffer, oldbuffer, sys, idxs)
+            newbuffer, idxs = _copy_for_remake!(newbuffer, oldbuffer, sys, idxs, vals)
         end
         for (k, v) in zip(idxs, vals)
             is_variable(sys, k) || is_parameter(sys, k) || continue
@@ -63,26 +67,34 @@ function remake_buffer(sys, oldbuffer::AbstractArray, idxs, vals)
 end
 
 # Copy into a buffer with a different element type. Also returns the indices to apply,
-# since recovering from an `InexactError` reads them twice.
-function _copy_for_remake!(newbuffer, oldbuffer, sys, idxs)
+# since recovering from a conversion error reads them twice.
+function _copy_for_remake!(newbuffer, oldbuffer, sys, idxs, vals)
     try
         copyto!(newbuffer, oldbuffer)
         return newbuffer, idxs
     catch err
-        err isa InexactError || rethrow()
+        _is_conversion_error(err, eltype(newbuffer)) || rethrow()
     end
     # `idxs` may be a single-pass iterator
     indices = collect(idxs)
     newbuffer = similar(oldbuffer, eltype(newbuffer))
-    _copy_convertible!(newbuffer, oldbuffer, sys, indices)
+    _copy_convertible!(newbuffer, oldbuffer, sys, indices, vals)
     return newbuffer, indices
 end
 
-# Copy every element which converts. Only elements replaced by `idxs` may fail to.
-function _copy_convertible!(newbuffer, oldbuffer, sys, idxs)
+# Whether `err` means that a value cannot be converted to `T`
+function _is_conversion_error(err, T)
+    err isa InexactError && return true
+    return err isa MethodError && err.f === convert && first(err.args) === T
+end
+
+# Copy every element which converts. Only replaced elements may fail to.
+function _copy_convertible!(newbuffer, oldbuffer, sys, idxs, vals)
+    T = eltype(newbuffer)
     linear = LinearIndices(oldbuffer)
     replaced = Set{Int}()
-    for k in idxs
+    # only indices which are paired with a value get replaced
+    for (k, _) in zip(idxs, vals)
         i = if is_variable(sys, k)
             variable_index(sys, k)
         elseif is_parameter(sys, k)
@@ -94,11 +106,14 @@ function _copy_convertible!(newbuffer, oldbuffer, sys, idxs)
         union!(replaced, linear[i])
     end
     for j in eachindex(IndexLinear(), oldbuffer)
-        try
-            newbuffer[j] = oldbuffer[j]
+        x = oldbuffer[j]
+        converted = try
+            convert(T, x)
         catch err
-            err isa InexactError && j in replaced || rethrow()
+            _is_conversion_error(err, T) && j in replaced || rethrow()
+            continue
         end
+        newbuffer[j] = converted
     end
     return newbuffer
 end

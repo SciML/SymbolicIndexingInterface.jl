@@ -329,3 +329,28 @@ end
     @test newbuf == [7, 6]
     @test newbuf.changes == 0
 end
+
+
+@testset "`remake_buffer` with single-pass values" begin
+    sys = SymbolCache([:x, :y])
+    for idxs in ((:x,), Iterators.Stateful([:x]))
+        buf = [7.1, 2.0]
+        newbuf = remake_buffer(sys, buf, idxs, Iterators.Stateful(BigInt[6]))
+        @test isassigned(newbuf, 1)
+        @test newbuf == BigInt[6, 2]
+        @test buf == [7.1, 2.0]
+    end
+end
+
+@testset "`remake_buffer` replaces a value with no conversion" begin
+    sys = SymbolCache([:x, :y])
+    buf = Union{Missing, Int}[missing, 2]
+    newbuf = remake_buffer(sys, buf, (:x,), (6,))
+    @test newbuf == [6, 2]
+    @test eltype(newbuf) == Int
+    @test isequal(buf, [missing, 2])
+    # an untouched value which cannot be converted still throws
+    @test_throws MethodError remake_buffer(
+        sys, Union{Missing, Int}[2, missing], (:x,), (6,)
+    )
+end
