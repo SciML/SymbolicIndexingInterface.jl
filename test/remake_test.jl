@@ -245,7 +245,7 @@ end
     for idx in [:x, :a]
         newbuf = remake_buffer(sys, [7.1], [idx], [6])
         @test newbuf == [6]
-        @test newbuf isa Vector{Int}
+        @test newbuf isa Vector{Float64}
     end
 end
 
@@ -290,20 +290,19 @@ end
     @test buf.updates == 0
 end
 
-
-@testset "`remake_buffer` recovery with single-pass indices" begin
+@testset "`remake_buffer` widening with single-pass indices" begin
     sys = SymbolCache([:x])
     buf = sparsevec([7.1, 2.0])
     newbuf = remake_buffer(sys, buf, Iterators.Stateful([:x]), (6,))
-    @test newbuf isa SparseVector{Int}
+    @test newbuf isa SparseVector{Float64}
     @test newbuf == [6, 2]
     @test buf == [7.1, 2.0]
 end
 
-@testset "`remake_buffer` recovery with a mask index" begin
+@testset "`remake_buffer` widening with a mask index" begin
     sys = SymbolCache(Dict(:x => BitVector([true, false, true])))
     newbuf = remake_buffer(sys, [7.1, 2.0, 9.1], (:x,), ([6, 8],))
-    @test newbuf isa Vector{Int}
+    @test newbuf isa Vector{Float64}
     @test newbuf == [6, 2, 8]
 end
 
@@ -322,14 +321,13 @@ function SymbolicIndexingInterface.set_parameter!(b::ChangeCountingBuffer, val, 
     return b.data[idx] = val
 end
 
-@testset "`remake_buffer` recovery keeps convertible values" begin
+@testset "`remake_buffer` widening keeps old values" begin
     sys = SymbolCache([:x], [:a, :b])
     buf = ChangeCountingBuffer([7.0, 2.1], 0)
     newbuf = remake_buffer(sys, buf, (:a, :b), (7, 6))
     @test newbuf == [7, 6]
     @test newbuf.changes == 0
 end
-
 
 @testset "`remake_buffer` with single-pass values" begin
     sys = SymbolCache([:x, :y])
@@ -342,15 +340,32 @@ end
     end
 end
 
-@testset "`remake_buffer` replaces a value with no conversion" begin
+@testset "`remake_buffer` widening with `missing`" begin
     sys = SymbolCache([:x, :y])
     buf = Union{Missing, Int}[missing, 2]
     newbuf = remake_buffer(sys, buf, (:x,), (6,))
     @test newbuf == [6, 2]
-    @test eltype(newbuf) == Int
+    @test eltype(newbuf) == Union{Missing, Int}
     @test isequal(buf, [missing, 2])
-    # an untouched value which cannot be converted still throws
-    @test_throws MethodError remake_buffer(
-        sys, Union{Missing, Int}[2, missing], (:x,), (6,)
-    )
+    newbuf = remake_buffer(sys, Union{Missing, Int}[2, missing], (:x,), (6,))
+    @test isequal(newbuf, [6, missing])
+end
+
+@testset "`remake_buffer` widening keeps sparsity" begin
+    sys = SymbolCache([:x])
+    for (buf, val) in [
+            (sparsevec([1, 3], [7.1, 2.0], 100), BigInt(6)),
+            (sparsevec([1, 3], Union{Missing, Float64}[missing, 2.0], 100), BigFloat(6)),
+        ]
+        newbuf = remake_buffer(sys, buf, (:x,), (val,))
+        @test nnz(newbuf) == 2
+        @test newbuf[1] == 6
+        @test newbuf[3] == 2
+    end
+end
+
+@testset "`remake_buffer` widening abstract buffers" begin
+    sys = SymbolCache([:x, :y])
+    newbuf = remake_buffer(sys, Real[2, pi], (:x,), (6,))
+    @test newbuf == Real[6, pi]
 end
