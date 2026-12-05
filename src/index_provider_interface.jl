@@ -312,6 +312,36 @@ independent variables.
 all_symbols(indp) = all_symbols(symbolic_container(indp))
 
 """
+    name_to_symbolic(indp, sym::Symbol)
+
+Resolve the name `sym` to a symbolic value in the index provider `indp`, or return
+`nothing` if the name is absent.
+
+The fallback delegates to a distinct [`symbolic_container`](@ref) when available.
+Otherwise, it searches [`all_symbols`](@ref) for an exact [`getname`](@ref) match,
+including any namespace in the name. If distinct symbolic values have the same
+matching name, throw an `ArgumentError`. Repeated values that are `isequal` count
+as a single match.
+"""
+function name_to_symbolic(indp, sym::Symbol)
+    if hasmethod(symbolic_container, Tuple{typeof(indp)}) &&
+            (sc = symbolic_container(indp)) !== indp
+        return name_to_symbolic(sc, sym)
+    end
+
+    found = nothing
+    for value in all_symbols(indp)
+        hasname(value) && getname(value) === sym || continue
+        if found === nothing
+            found = value
+        elseif !isequal(found, value)
+            throw(ArgumentError("Multiple symbolic values have the name $(repr(sym))."))
+        end
+    end
+    return found
+end
+
+"""
     default_values(indp)
 
 Return a dictionary mapping symbols in the index provider to their default value, if any.

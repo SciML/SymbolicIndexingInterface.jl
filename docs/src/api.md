@@ -27,6 +27,7 @@ allvariables
 
 ```@docs
 symbolic_container
+name_to_symbolic
 ```
 
 #### Observed equation handling
