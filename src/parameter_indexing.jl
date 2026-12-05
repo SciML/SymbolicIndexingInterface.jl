@@ -724,8 +724,16 @@ struct ParameterHookWrapper{S, O} <: AbstractSetIndexer
     original_index::O
 end
 
-function (phw::ParameterHookWrapper)(prob, args...)
-    res = phw.setter(prob, args...)
+function (phw::ParameterHookWrapper)(prob, val)
+    return _apply_setter(phw, _prepare_setter_values(phw, val), prob)
+end
+
+function _prepare_setter_values(phw::ParameterHookWrapper, val, nested = false)
+    return _prepare_setter_values(phw.setter, val, nested)
+end
+
+function _apply_setter(phw::ParameterHookWrapper, val, prob)
+    res = _apply_setter(phw.setter, val, prob)
     finalize_parameters_hook!(prob, phw.original_index)
     return res
 end
@@ -736,6 +744,11 @@ end
 Return a function that takes a value provider and a value, and sets the parameter `sym`
 to that value. Note that `sym` can be an index, a symbolic variable, or an array/tuple of
 the aforementioned.
+
+For a positional group of setters, provide values with the same shape as the group.
+Tuples and vectors can be paired by position. A scalar number fills a positional group
+of setters. Named groups require a named tuple of values. Shapes of nested groups are
+checked before any writes or hooks run.
 
 Requires that the value provider implement [`parameter_values`](@ref) and the returned
 collection be a mutable reference to the parameter object. In case `parameter_values`
@@ -777,8 +790,77 @@ struct MultipleSetters{S} <: AbstractSetIndexer
 end
 
 function (ms::MultipleSetters)(prob, val)
-    for (s!, v) in zip(ms.setters, val)
-        s!(prob, v)
+    return _apply_setter(ms, _prepare_setter_values(ms, val), prob)
+end
+
+_prepare_setter_values(setter, val, nested = false) = val
+_prepare_nested_setter_values(setter, val) = _prepare_setter_values(setter, val, true)
+_apply_setter(setter, val, prob) = setter(prob, val)
+
+_is_leaf_setter(::Type) = false
+_is_leaf_setter(::Type{<:SetParameterIndex}) = true
+_is_leaf_setter(::Type{<:ParameterHookWrapper{S}}) where {S} = _is_leaf_setter(S)
+
+_setter_values(val) = val
+_setter_values(val::Number) = Iterators.repeated(val)
+
+_materialize_setter_values(setters, val::Union{AbstractArray, Tuple, NamedTuple, Number}) = val
+function _materialize_setter_values(setters, val)
+    return _collect_setter_values(Base.IteratorSize(val), setters, val)
+end
+
+function _collect_setter_values(::Base.HasShape, setters, val)
+    _require_setter_shape(_setter_shape(setters), size(val))
+    return collect(val)
+end
+
+function _collect_setter_values(::Base.IteratorSize, setters, val)
+    return collect(Iterators.take(val, length(setters) + 1))
+end
+
+_setter_shape(val::AbstractArray) = size(val)
+_setter_shape(val::Union{Tuple, NamedTuple}) = (length(val),)
+
+@noinline function _throw_setter_shape(expected, actual)
+    throw(DimensionMismatch("Cannot assign values of shape $actual to setters of shape $expected."))
+end
+
+function _require_setter_shape(expected, actual)
+    if actual != expected
+        _throw_setter_shape(expected, actual)
+    end
+    return
+end
+
+_check_setter_shape(setters, val) = _require_setter_shape(_setter_shape(setters), _setter_shape(val))
+_check_setter_shape(setters, val::Number) = nothing
+
+function _prepare_child_values(setters, values)
+    # A write can change a later value in an aliased input, so retain the prepared children.
+    return [_prepare_nested_setter_values(setter, value) for (setter, value) in zip(setters, values)]
+end
+
+_prepare_child_values(setters::Tuple, values::Tuple) = map(_prepare_nested_setter_values, setters, values)
+
+function _prepare_child_values(setters, val::Number)
+    for setter in setters
+        _prepare_nested_setter_values(setter, val)
+    end
+    return val
+end
+
+function _prepare_setter_values(ms::MultipleSetters, val, nested = false)
+    values = _materialize_setter_values(ms.setters, val)
+    _check_setter_shape(ms.setters, values)
+    if isempty(ms.setters) || (!nested && _is_leaf_setter(eltype(ms.setters)))
+        return values
+    end
+    return _prepare_child_values(ms.setters, values)
+end
+
+function _apply_setter(ms::MultipleSetters, val, prob)
+    for (setter, value) in zip(ms.setters, _setter_values(val))
+        _apply_setter(setter, value, prob)
     end
     return
 end
