@@ -33,6 +33,7 @@ symbolic_container
 
 ```@docs
 observed
+observed_array_axes
 parameter_observed
 ```
 

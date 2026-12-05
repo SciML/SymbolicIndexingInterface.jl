@@ -429,7 +429,7 @@ for (sym, val, check_inference) in [
     @test getter(fs) == val
 end
 
-struct NonMarkovianWrapper{S <: SymbolCache}
+struct NonMarkovianWrapper{S}
     sys::S
 end
 
@@ -680,4 +680,174 @@ _timeseries_allocs(o, fs) = @allocated o(Timeseries(), fs)
     _timeseries_allocs(markovian, fs)
     _timeseries_allocs(nonmarkovian, fs)
     @test _timeseries_allocs(nonmarkovian, fs) == _timeseries_allocs(markovian, fs)
+end
+
+# test handling of ArraySymbolics
+abstract type FakeArraySymbolic end
+struct UIndex{T} <: FakeArraySymbolic
+    val::T
+end
+struct PIndex{T} <: FakeArraySymbolic
+    val::T
+end
+struct OIndex{T} <: FakeArraySymbolic
+    val::T
+    flatten::Bool
+end
+OIndex(val) = OIndex(val, false)
+SymbolicIndexingInterface.symbolic_type(::Type{<:FakeArraySymbolic}) = ArraySymbolic()
+
+struct FakeArraySymbolicSystem
+    u::Vector{Float64}
+    p::Vector{Float64}
+end
+Base.getindex(sys::FakeArraySymbolicSystem, sym) = getu(sys, sym)(sys)
+SymbolicIndexingInterface.symbolic_container(sys::FakeArraySymbolicSystem) = sys
+SymbolicIndexingInterface.is_time_dependent(sys::FakeArraySymbolicSystem) = false
+
+# value provider interface
+SymbolicIndexingInterface.state_values(s::FakeArraySymbolicSystem) = s.u
+SymbolicIndexingInterface.parameter_values(s::FakeArraySymbolicSystem) = s.p
+SymbolicIndexingInterface.current_time(s::FakeArraySymbolicSystem) = nothing
+function SymbolicIndexingInterface.set_state!(s::FakeArraySymbolicSystem, val, idx)
+    return set_state!(s.u, val, idx)
+end
+function SymbolicIndexingInterface.set_parameter!(s::FakeArraySymbolicSystem, val, idx)
+    return set_parameter!(s.p, val, idx)
+end
+
+# index provider interface
+SymbolicIndexingInterface.is_variable(sys::FakeArraySymbolicSystem, sym) = false
+function SymbolicIndexingInterface.is_variable(sys::FakeArraySymbolicSystem, sym::UIndex)
+    return sym.val ⊆ eachindex(sys.u)
+end
+SymbolicIndexingInterface.variable_index(sys::FakeArraySymbolicSystem, sym) = sym.val
+
+SymbolicIndexingInterface.is_parameter(sys::FakeArraySymbolicSystem, sym) = false
+function SymbolicIndexingInterface.is_parameter(sys::FakeArraySymbolicSystem, sym::PIndex)
+    return sym.val ⊆ eachindex(sys.p)
+end
+SymbolicIndexingInterface.parameter_index(sys::FakeArraySymbolicSystem, sym) = sym.val
+
+SymbolicIndexingInterface.is_observed(sys::FakeArraySymbolicSystem, sym) = false
+function SymbolicIndexingInterface.is_observed(sys::FakeArraySymbolicSystem, sym::OIndex)
+    return sym.val ⊆ eachindex(sys.p) ∩ eachindex(sys.u)
+end
+SymbolicIndexingInterface.observed_array_axes(::FakeArraySymbolicSystem, sym::OIndex) =
+    axes(sym.val)
+function SymbolicIndexingInterface.observed(::FakeArraySymbolicSystem, sym::OIndex)
+    return function (u, p)
+        if sym.flatten && ndims(sym.val) == 0
+            idx = sym.val[]
+            return u[idx] - 2p[idx]
+        end
+        values = u[sym.val] - 2p[sym.val]
+        return sym.flatten ? vec(values) : values
+    end
+end
+
+# create fake system
+u = [1.0, 4.0, 3.0, 10.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
+p = [2.0, 3.0, 2.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+sys = FakeArraySymbolicSystem(u, p)
+
+# make sure we cannot collect, batched handling is required
+@test_throws MethodError collect(UIndex(1:5))
+@test_throws MethodError collect(PIndex(1:5))
+@test_throws MethodError collect(OIndex(1:5))
+
+# assert batched handling if is_[variable,parameter,observable] returns true
+r = 1:10
+@test sys[UIndex(r)] == u[r]
+@test sys[PIndex(r)] == p[r]
+@test sys[OIndex(r)] == [-3.0, -2.0, -1.0, 2.0, -5.0, -6.0, -7.0, -8.0, -9.0, -10.0]
+
+struct TimedArrayObservedSystem{S}
+    sys::S
+end
+SymbolicIndexingInterface.symbolic_container(sys::TimedArrayObservedSystem) = sys.sys
+SymbolicIndexingInterface.is_time_dependent(::TimedArrayObservedSystem) = true
+SymbolicIndexingInterface.is_markovian(::TimedArrayObservedSystem) = true
+function SymbolicIndexingInterface.observed(sys::TimedArrayObservedSystem, sym::OIndex)
+    obs = observed(sys.sys, sym)
+    return (u, p, t) -> obs(u, p) .+ t
+end
+
+@testset "Direct array observations preserve axes" begin
+    idxs = [1 3; 2 4]
+    flattened = OIndex(idxs, true)
+    @test_throws MethodError collect(flattened)
+    expected = [-3 -1; -2 2]
+    @test getu(sys, flattened)(sys) == expected
+    @test axes(getu(sys, flattened)(sys)) == axes(idxs)
+    @test getu(sys, OIndex(idxs))(sys) == expected
+    @test getu(sys, OIndex([1 3 5; 2 4 6], true))(sys) == [-3 -1 -5; -2 2 -6]
+    zero_dimensional = getu(sys, OIndex(fill(1), true))(sys)
+    @test zero_dimensional isa AbstractArray{Float64, 0}
+    @test axes(zero_dimensional) == ()
+    @test zero_dimensional[] == -3
+
+    timed = TimedArrayObservedSystem(sys)
+    getter = getu(timed, flattened)
+    @test getter(ProblemState(; u, p, t = 0)) == expected
+    sol = FakeSolution(timed, [u, [2.0, 8.0, 6.0, 9.0]], p, [0, 1])
+    saved = getter(sol)
+    @test getter(sol, 2) == [-1 3; 3 2]
+    @test getter(ProblemState(; u, p, t = 4)) == [1 3; 2 6]
+    @test saved == [expected, [-1 3; 3 2]]
+
+    history = _ -> 3
+    history_sol = ClosureHistorySolution(sol.u, p, sol.t, history)
+    history_getter = getu(NonMarkovianWrapper(timed), flattened)
+    @test history_getter(ProblemState(; u, p, t = 0, h = history)) == [0 2; 1 5]
+    @test history_getter(history_sol) == [[0 2; 1 5], [2 6; 6 5]]
+    @test history_getter(history_sol, 2) == [2 6; 6 5]
+end
+
+struct CollectableObservation
+    elements::Matrix{Expr}
+end
+SymbolicIndexingInterface.symbolic_type(::Type{CollectableObservation}) = ArraySymbolic()
+Base.collect(sym::CollectableObservation) = sym.elements
+SymbolicIndexingInterface.is_observed(::SymbolCache, ::CollectableObservation) = true
+
+@testset "Array observations without an axes declaration" begin
+    sc = SymbolCache([:x1, :x2, :x3, :x4], [:p1, :p2, :p3, :p4])
+    sym = CollectableObservation([:(x1 - 2p1) :(x3 - 2p3); :(x2 - 2p2) :(x4 - 2p4)])
+    point = ProblemState(; u = [1, 4, 3, 10], p = [2, 3, 2, 4])
+    @test getu(sc, sym)(point) == [-3 -1; -2 2]
+end
+
+struct ParameterArrayObservationSystem{S}
+    sys::S
+end
+SymbolicIndexingInterface.symbolic_container(sys::ParameterArrayObservationSystem) = sys.sys
+SymbolicIndexingInterface.observed_array_axes(
+    ::ParameterArrayObservationSystem, sym::CollectableObservation
+) = axes(sym.elements)
+function SymbolicIndexingInterface.get_all_timeseries_indexes(
+        sys::ParameterArrayObservationSystem, sym::CollectableObservation
+    )
+    return get_all_timeseries_indexes(sys.sys, sym.elements)
+end
+function SymbolicIndexingInterface.observed(
+        ::ParameterArrayObservationSystem, ::CollectableObservation
+    )
+    error("Parameter-only observations use the parameter getter")
+end
+
+@testset "Array observations on a parameter timeseries" begin
+    sc = SymbolCache(
+        [:x], [:a, :b], :t;
+        timeseries_parameters = Dict(:b => ParameterTimeseriesIndex(1, 1))
+    )
+    sys = ParameterArrayObservationSystem(sc)
+    sym = CollectableObservation([:(a - b) :(a + b); :(2b) :(b^2)])
+    p0 = MixedTSParameterObject([7.0, 5.0])
+    b_ts = MixedTSDiffEqArray([0.0, 2.0], [[2.0], [5.0]])
+    ptc = ParameterTimeseriesCollection([b_ts], deepcopy(p0))
+    sol = MixedTSSolution(sys, [[0.0], [0.0]], [0.0, 1.0], p0, ptc)
+    getter = getu(sys, sym)
+    @test getter(sol) == [[5 9; 4 4], [2 12; 10 25]]
+    @test getter(sol, 2) == [2 12; 10 25]
 end
