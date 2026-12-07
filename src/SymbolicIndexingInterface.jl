@@ -19,7 +19,7 @@ export is_variable, variable_index, variable_symbols, is_parameter, parameter_in
     ContinuousTimeseries, get_all_timeseries_indexes,
     is_time_dependent, is_markovian, constant_structure, symbolic_container,
     all_variable_symbols, all_symbols, solvedvariables, allvariables, default_values,
-    symbolic_evaluate
+    name_to_symbolic, symbolic_evaluate
 include("index_provider_interface.jl")
 
 export SymbolCache
