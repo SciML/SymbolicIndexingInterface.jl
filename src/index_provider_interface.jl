@@ -116,6 +116,12 @@ For time-independent systems, the returned function must have the signature
 
 By default, this function returns `nothing`, indicating that the index provider does not
 support generating parameter observed functions.
+
+For an observed [`ArraySymbolic`](@ref), [`getp`](@ref) evaluates the returned function
+for the whole array, and collects the array if this returns `nothing`. A buffered getter
+call uses the in-place method `(buffer, p)` or `(buffer, p, t)` if the function has one
+and the buffer has the axes of the array, taken from [`observed_array_axes`](@ref) or else
+the `size` of the symbolic. Otherwise it copies the out-of-place result into the buffer.
 """
 function parameter_observed(indp, sym)
     if hasmethod(symbolic_container, Tuple{typeof(indp)}) &&
@@ -225,7 +231,9 @@ calls, since the getter retains the results for individual saved samples.
 
 Returns `nothing` by default and respects the [`symbolic_container`](@ref) fallback.
 Without an opt-in, state indexing collects the symbolic array. Time-dependent state
-indexing also uses the collection path for observations without a continuous timeseries.
+indexing of observations without a continuous timeseries uses [`getp`](@ref), which
+evaluates the array through [`parameter_observed`](@ref) and reshapes to these axes if
+they are declared.
 """
 function observed_array_axes(indp, sym)
     return if hasmethod(symbolic_container, Tuple{typeof(indp)}) &&
