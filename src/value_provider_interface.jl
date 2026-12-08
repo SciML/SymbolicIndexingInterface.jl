@@ -18,6 +18,19 @@ function parameter_values end
 
 parameter_values(arr::AbstractArray) = arr
 parameter_values(arr::Tuple) = arr
+
+"""
+    with_concrete_parameters(f, p, args...)
+
+Call `f(p, args...)`. Parameter containers that hide their concrete type behind a stable
+wrapper (a despecialization barrier) should overload this to call `f` with the wrapped
+concrete object across a single non-inlined dynamic dispatch. This lets whole-timeseries
+operations such as broadcasting an observed function cross the barrier once instead of
+once per element, so the operation below the barrier infers a concrete element type.
+Code above the barrier never sees the concrete parameter type. The default is a plain
+call.
+"""
+with_concrete_parameters(f, p, args...) = f(p, args...)
 parameter_values(arr::AbstractArray, i) = arr[i]
 parameter_values(arr::Tuple, i) = arr[i]
 parameter_values(prob, i) = parameter_values(parameter_values(prob), i)
@@ -163,6 +176,39 @@ abstract type AbstractGetIndexer <: AbstractIndexer end
 abstract type AbstractStateGetIndexer <: AbstractGetIndexer end
 abstract type AbstractParameterGetIndexer <: AbstractGetIndexer end
 abstract type AbstractSetIndexer <: AbstractIndexer end
+
+const ScalarBufferIndex = Union{Int, CartesianIndex}
+_inbounds_indexer(indexer) = indexer
+
+# Custom indexed-provider methods can check more than the requested index. Only
+# built-in buffers and scalar arguments without extension-owned types bypass dispatch.
+const MachineFloat = Union{Float16, Float32, Float64}
+const MachineNumber = Union{
+    Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128,
+    MachineFloat, Complex{<:MachineFloat},
+}
+
+@inline _scalar_inbounds(f, provider, args...) = f(provider, args...)
+
+@inline function _scalar_inbounds(
+        ::Union{typeof(state_values), typeof(parameter_values), typeof(getindex)},
+        buffer::Array{<:MachineNumber}, idx::ScalarBufferIndex
+    )
+    return @inbounds buffer[idx]
+end
+
+@inline function _scalar_inbounds(
+        ::typeof(parameter_values), buffer::Tuple{Vararg{MachineNumber}}, idx::ScalarBufferIndex
+    )
+    return @inbounds buffer[idx]
+end
+
+@inline function _scalar_inbounds(
+        ::Union{typeof(set_state!), typeof(set_parameter!)},
+        buffer::Array{<:MachineNumber}, val::MachineNumber, idx::ScalarBufferIndex
+    )
+    return @inbounds buffer[idx] = val
+end
 
 (ai::AbstractStateGetIndexer)(prob) = ai(is_timeseries(prob), prob)
 (ai::AbstractStateGetIndexer)(prob, i) = ai(is_timeseries(prob), prob, i)
