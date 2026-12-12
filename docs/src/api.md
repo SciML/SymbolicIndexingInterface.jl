@@ -27,12 +27,14 @@ allvariables
 
 ```@docs
 symbolic_container
+name_to_symbolic
 ```
 
 #### Observed equation handling
 
 ```@docs
 observed
+observed_array_axes
 parameter_observed
 ```
 
@@ -88,6 +90,7 @@ get_history_function
 
 ```@docs
 parameter_values
+with_concrete_parameters
 set_parameter!
 finalize_parameters_hook!
 getp

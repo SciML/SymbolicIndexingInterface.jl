@@ -3,7 +3,7 @@ function set_state!(sys, val, idx)
 end
 
 """
-    getsym(indp, sym)
+    getsym(indp, sym; inbounds = false)
 
 Return a function that takes a value provider and returns the value of the symbolic
 variable `sym`. If `sym` is not an observed quantity, the returned function can also
@@ -24,30 +24,60 @@ relying on the above functions.
 If the value provider is a parameter timeseries object, the same rules apply as
 [`getp`](@ref). The difference here is that `sym` may also contain non-parameter symbols,
 and the values are always returned corresponding to the state timeseries.
+
+Set `inbounds = true` to permit eliding an `Int` or `CartesianIndex` bounds check when
+reading an `Array` of built-in machine numbers directly or as a selected solution
+sample. The caller must ensure the resolved index is valid for every buffer read. Custom
+providers and sample arrays, solution time selection, observed expressions, and
+collections of getters retain their usual checks.
 """
-function getsym(sys, sym)
+function getsym(sys, sym; inbounds = false)
     symtype = symbolic_type(sym)
     elsymtype = symbolic_type(eltype(sym))
-    return _getsym(sys, symtype, elsymtype, sym)
+    getter = _getsym(sys, symtype, elsymtype, sym)
+    return inbounds ? _inbounds_indexer(getter) : getter
 end
 
-struct GetStateIndex{I} <: AbstractStateGetIndexer
+struct GetStateIndex{I, Inbounds} <: AbstractStateGetIndexer
     idx::I
 end
-function (gsi::GetStateIndex)(::Timeseries, prob)
+GetStateIndex(idx::I) where {I} = GetStateIndex{I, false}(idx)
+function _inbounds_indexer(gsi::GetStateIndex{I}) where {I <: ScalarBufferIndex}
+    return GetStateIndex{I, true}(gsi.idx)
+end
+
+@inline function _read_state_sample(gsi::GetStateIndex{I, true}, u) where {I}
+    return _scalar_inbounds(getindex, u, gsi.idx)
+end
+
+function (gsi::GetStateIndex{I, Inbounds})(::Timeseries, prob) where {I, Inbounds}
+    if Inbounds
+        return _read_state_sample.((gsi,), state_values(prob))
+    end
     return getindex.(state_values(prob), (gsi.idx,))
 end
-function (gsi::GetStateIndex)(::Timeseries, prob, i::Union{Int, CartesianIndex})
+function (gsi::GetStateIndex{I, Inbounds})(
+        ::Timeseries, prob, i::Union{Int, CartesianIndex}
+    ) where {I, Inbounds}
+    if Inbounds
+        return _read_state_sample(gsi, state_values(prob, i))
+    end
     return getindex(state_values(prob, i), gsi.idx)
 end
-function (gsi::GetStateIndex)(::Timeseries, prob, i)
+function (gsi::GetStateIndex{I, Inbounds})(::Timeseries, prob, i) where {I, Inbounds}
+    if Inbounds
+        return _read_state_sample.((gsi,), state_values(prob, i))
+    end
     # Wrap `gsi.idx` in a 1-tuple so it broadcasts as a scalar across the
     # `state_values(prob, i)` collection. Without the wrap, an array-valued
     # `gsi.idx` (e.g. `Vector{Int}` from an array-symbolic) is broadcast
     # element-wise and errors with a shape mismatch against the time axis.
     return getindex.(state_values(prob, i), (gsi.idx,))
 end
-function (gsi::GetStateIndex)(::NotTimeseries, prob)
+function (gsi::GetStateIndex{I, Inbounds})(::NotTimeseries, prob) where {I, Inbounds}
+    if Inbounds
+        return _scalar_inbounds(state_values, prob, gsi.idx)
+    end
     return state_values(prob, gsi.idx)
 end
 
@@ -88,19 +118,33 @@ function (o::TimeDependentObservedFunction)(ts::IsTimeseriesTrait, prob, args...
     return o(ts, is_indexer_timeseries(o), prob, args...)
 end
 
+# Bodies run below the despecialization barrier (see `with_concrete_parameters`), so
+# `p` is concrete there and the broadcast infers a concrete element type.
+_observed_timeseries(p, o::TimeDependentObservedFunction, u, t) = o.obsfn.(u, (p,), t)
+# `h` is only passed through, so a closure would compile as `h::Function` without `H`.
+function _observed_timeseries(p, o::NonMarkovianObservedFunction, u, t, h::H) where {H}
+    return o.obsfn.(u, (h,), (p,), t)
+end
+_observed_at(p, o::TimeDependentObservedFunction, prob, i) = o.obsfn(
+    state_values(prob, i), p, current_time(prob, i)
+)
+function _observed_at(p, o::NonMarkovianObservedFunction, prob, i)
+    return o.obsfn(state_values(prob, i), get_history_function(prob), p, current_time(prob, i))
+end
+_observed_at_indices(p, o, prob, idxs) = _observed_at.((p,), (o,), (prob,), idxs)
+# `to_indices` of a boolean mask yields a `LogicalIndex`, which iterates but does not
+# support `getindex`, so this path maps instead of broadcasting.
+_observed_at_mask(p, o, prob, idxs) = map(i -> _observed_at(p, o, prob, i), idxs)
+
 function (o::TimeDependentObservedFunction)(::Timeseries, ::IndexerBoth, prob)
-    return o.obsfn.(
-        state_values(prob),
-        (parameter_values(prob),),
-        current_time(prob)
+    return with_concrete_parameters(
+        _observed_timeseries, parameter_values(prob), o, state_values(prob), current_time(prob)
     )
 end
 function (o::NonMarkovianObservedFunction)(::Timeseries, ::IndexerBoth, prob)
-    return o.obsfn.(
-        state_values(prob),
-        (get_history_function(prob),),
-        (parameter_values(prob),),
-        current_time(prob)
+    return with_concrete_parameters(
+        _observed_timeseries, parameter_values(prob), o, state_values(prob),
+        current_time(prob), get_history_function(prob)
     )
 end
 function (o::TimeDependentObservedFunction)(
@@ -122,12 +166,11 @@ end
 function (o::TimeDependentObservedFunction)(
         ts::Timeseries, ::IndexerBoth, prob, i::AbstractArray{Bool}
     )
-    return map(only(to_indices(current_time(prob), (i,)))) do idx
-        o(ts, prob, idx)
-    end
+    idxs = only(to_indices(current_time(prob), (i,)))
+    return with_concrete_parameters(_observed_at_mask, parameter_values(prob), o, prob, idxs)
 end
 function (o::TimeDependentObservedFunction)(ts::Timeseries, ::IndexerBoth, prob, i)
-    return o.((ts,), (prob,), i)
+    return with_concrete_parameters(_observed_at_indices, parameter_values(prob), o, prob, i)
 end
 function (o::TimeDependentObservedFunction)(::NotTimeseries, ::IndexerBoth, prob)
     return o.obsfn(state_values(prob), parameter_values(prob), current_time(prob))
@@ -402,13 +445,33 @@ function _getsym(sys, ::ArraySymbolic, ::SymbolicTypeTrait, sym)
     elseif is_parameter(sys, sym)
         return getp(sys, sym)
     end
+    array_axes = observed_array_axes(sys, sym)
+    if array_axes isa Tuple{Vararg{Base.OneTo}} && is_observed(sys, sym)
+        timed = is_time_dependent(sys)
+        ts_idxs = timed ? get_all_timeseries_indexes(sys, sym) : nothing
+        if !timed || ContinuousTimeseries() in ts_idxs
+            obs = observed(sys, sym)
+            shaped_obs = function (args...)
+                values = obs(args...)
+                if isempty(array_axes) && !(values isa AbstractArray)
+                    return fill(values)
+                end
+                return axes(values) == array_axes ? values : reshape(values, array_axes)
+            end
+            if !timed
+                return TimeIndependentObservedFunction(shaped_obs)
+            end
+            idxs = length(ts_idxs) == 1 ? only(ts_idxs) : collect(ts_idxs)
+            return TimeDependentObservedFunction{is_markovian(sys)}(idxs, shaped_obs)
+        end
+    end
     return getsym(sys, collect(sym))
 end
 
 # setsym doesn't need the same `let` blocks to be inferred for some reason
 
 """
-    setsym(sys, sym)
+    setsym(sys, sym; inbounds = false)
 
 Return a function that takes a value provider and a value, and sets the the state `sym` to
 that value. Note that `sym` can be an index, a symbolic variable, or an array/tuple of the
@@ -419,18 +482,32 @@ collection be a mutable reference to the state vector in the value provider. Alt
 if this is not possible or additional actions need to be performed when updating state,
 [`set_state!`](@ref) can be defined. This function does not work on types for which
 [`is_timeseries`](@ref) is [`Timeseries`](@ref).
+
+Set `inbounds = true` to permit eliding an `Int` or `CartesianIndex` bounds check when
+writing a built-in machine number into an `Array` of built-in machine numbers. The
+caller must ensure the resolved index is valid for the destination buffer on every
+call. Custom providers and grouped setters retain their usual checks.
 """
-function setsym(sys, sym)
+function setsym(sys, sym; inbounds = false)
     symtype = symbolic_type(sym)
     elsymtype = symbolic_type(eltype(sym))
-    return _setsym(sys, symtype, elsymtype, sym)
+    setter = _setsym(sys, symtype, elsymtype, sym)
+    return inbounds ? _inbounds_indexer(setter) : setter
 end
 
-struct SetStateIndex{I} <: AbstractSetIndexer
+struct SetStateIndex{I, Inbounds} <: AbstractSetIndexer
     idx::I
 end
 
-function (ssi::SetStateIndex)(prob, val)
+SetStateIndex(idx::I) where {I} = SetStateIndex{I, false}(idx)
+function _inbounds_indexer(ssi::SetStateIndex{I}) where {I <: ScalarBufferIndex}
+    return SetStateIndex{I, true}(ssi.idx)
+end
+
+function (ssi::SetStateIndex{I, Inbounds})(prob, val) where {I, Inbounds}
+    if Inbounds
+        return _scalar_inbounds(set_state!, prob, val, ssi.idx)
+    end
     return set_state!(prob, val, ssi.idx)
 end
 

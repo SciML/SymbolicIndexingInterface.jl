@@ -213,6 +213,30 @@ observed(indp, sym) = observed(symbolic_container(indp), sym)
 observed(indp, sym, states) = observed(symbolic_container(indp), sym, states)
 
 """
+    observed_array_axes(indp, sym)
+
+Opt into direct evaluation of an observed [`ArraySymbolic`](@ref) by returning its
+one-based axes as a tuple of `Base.OneTo` ranges. The callback from [`observed`](@ref)
+must return the same element values in column-major order as evaluation of
+`collect(sym)`. A differently shaped array result is reshaped to the declared axes
+and must be one-based. If the declared axes are `()`, a scalar result is wrapped in a
+zero-dimensional array. Each result must remain valid after subsequent callback
+calls, since the getter retains the results for individual saved samples.
+
+Returns `nothing` by default and respects the [`symbolic_container`](@ref) fallback.
+Without an opt-in, state indexing collects the symbolic array. Time-dependent state
+indexing also uses the collection path for observations without a continuous timeseries.
+"""
+function observed_array_axes(indp, sym)
+    return if hasmethod(symbolic_container, Tuple{typeof(indp)}) &&
+            (sc = symbolic_container(indp)) !== indp
+        observed_array_axes(sc, sym)
+    else
+        nothing
+    end
+end
+
+"""
     supports_tuple_observed(indp)
 
 Check if the given index provider supports generating observed functions for tuples of
@@ -286,6 +310,36 @@ Return an array of all symbols in the index provider. This includes parameters a
 independent variables.
 """
 all_symbols(indp) = all_symbols(symbolic_container(indp))
+
+"""
+    name_to_symbolic(indp, sym::Symbol)
+
+Resolve the name `sym` to a symbolic value in the index provider `indp`, or return
+`nothing` if the name is absent.
+
+The fallback delegates to a distinct [`symbolic_container`](@ref) when available.
+Otherwise, it searches [`all_symbols`](@ref) for an exact [`getname`](@ref) match,
+including any namespace in the name. If distinct symbolic values have the same
+matching name, throw an `ArgumentError`. Repeated values that are `isequal` count
+as a single match.
+"""
+function name_to_symbolic(indp, sym::Symbol)
+    if hasmethod(symbolic_container, Tuple{typeof(indp)}) &&
+            (sc = symbolic_container(indp)) !== indp
+        return name_to_symbolic(sc, sym)
+    end
+
+    found = nothing
+    for value in all_symbols(indp)
+        hasname(value) && getname(value) === sym || continue
+        if found === nothing
+            found = value
+        elseif !isequal(found, value)
+            throw(ArgumentError("Multiple symbolic values have the name $(repr(sym))."))
+        end
+    end
+    return found
+end
 
 """
     default_values(indp)
