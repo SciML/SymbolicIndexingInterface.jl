@@ -60,7 +60,7 @@ Base.parent(ptc::ParameterTimeseriesCollection) = ptc.collection
 Base.getindex(ptc::ParameterTimeseriesCollection, idx) = ptc.collection[idx]
 function Base.getindex(ptc::ParameterTimeseriesCollection, idx::ParameterTimeseriesIndex)
     timeseries = ptc.collection[idx.timeseries_idx]
-    return getindex.(state_values(timeseries), (idx.parameter_idx,))
+    return map(Base.Fix2(getindex, idx.parameter_idx), state_values(timeseries))
 end
 function Base.getindex(
         ptc::ParameterTimeseriesCollection, idx::ParameterTimeseriesIndex, subidx::Union{
