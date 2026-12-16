@@ -49,12 +49,14 @@ end
 @inline function _read_state_sample(gsi::GetStateIndex{I, true}, u) where {I}
     return _scalar_inbounds(getindex, u, gsi.idx)
 end
+@inline _read_state_sample(gsi::GetStateIndex{I, false}, u) where {I} = getindex(u, gsi.idx)
 
-function (gsi::GetStateIndex{I, Inbounds})(::Timeseries, prob) where {I, Inbounds}
-    if Inbounds
-        return _read_state_sample.((gsi,), state_values(prob))
-    end
-    return getindex.(state_values(prob), (gsi.idx,))
+# `map` instead of a broadcast: broadcasting copies `samples` when they may alias the
+# result, and Enzyme cannot differentiate that copy on Julia 1.13.
+_read_state_samples(gsi::GetStateIndex, samples) = map(Base.Fix1(_read_state_sample, gsi), samples)
+
+function (gsi::GetStateIndex)(::Timeseries, prob)
+    return _read_state_samples(gsi, state_values(prob))
 end
 function (gsi::GetStateIndex{I, Inbounds})(
         ::Timeseries, prob, i::Union{Int, CartesianIndex}
@@ -64,15 +66,8 @@ function (gsi::GetStateIndex{I, Inbounds})(
     end
     return getindex(state_values(prob, i), gsi.idx)
 end
-function (gsi::GetStateIndex{I, Inbounds})(::Timeseries, prob, i) where {I, Inbounds}
-    if Inbounds
-        return _read_state_sample.((gsi,), state_values(prob, i))
-    end
-    # Wrap `gsi.idx` in a 1-tuple so it broadcasts as a scalar across the
-    # `state_values(prob, i)` collection. Without the wrap, an array-valued
-    # `gsi.idx` (e.g. `Vector{Int}` from an array-symbolic) is broadcast
-    # element-wise and errors with a shape mismatch against the time axis.
-    return getindex.(state_values(prob, i), (gsi.idx,))
+function (gsi::GetStateIndex)(::Timeseries, prob, i)
+    return _read_state_samples(gsi, state_values(prob, i))
 end
 function (gsi::GetStateIndex{I, Inbounds})(::NotTimeseries, prob) where {I, Inbounds}
     if Inbounds

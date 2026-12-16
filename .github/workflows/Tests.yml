@@ -13,3 +13,17 @@ jobs:
   tests:
     uses: "SciML/.github/.github/workflows/grouped-tests.yml@v1"
     secrets: "inherit"
+  # `--check-bounds=yes` changes the IR that Enzyme sees and hides compilation failures
+  # that users hit at the default setting.
+  enzyme:
+    name: "Enzyme (julia ${{ matrix.version }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["lts", "1"]
+    uses: "SciML/.github/.github/workflows/tests.yml@v1"
+    with:
+      group: "Enzyme"
+      julia-version: "${{ matrix.version }}"
+      check-bounds: "auto"
+    secrets: "inherit"
