@@ -397,6 +397,59 @@ function (gpo::GetParameterObservedNoTime)(buffer::AbstractArray, ::NotTimeserie
     return gpo.obsfn(buffer, parameter_values(prob))
 end
 
+_shape_array_observed(values, ::Nothing) = values
+function _shape_array_observed(values, array_axes::Tuple)
+    if isempty(array_axes) && !(values isa AbstractArray)
+        return fill(values)
+    end
+    return axes(values) == array_axes ? values : reshape(values, array_axes)
+end
+
+# generated in-place methods index the buffer in the shape of the array
+function _fill_array_observed!(buffer, buffer_axes, obsfn, args...)
+    if axes(buffer) == buffer_axes && applicable(obsfn, buffer, args...)
+        obsfn(buffer, args...)
+    else
+        copyto!(buffer, obsfn(args...))
+    end
+    return buffer
+end
+
+# `(p, t)` and `(buffer, p)` have the same arity, so time dependence is a type parameter
+struct ArrayParameterObservedFunction{IsTimed, F, A, B} <: Function
+    obsfn::F
+    array_axes::A
+    buffer_axes::B
+end
+
+function ArrayParameterObservedFunction{IsTimed}(
+        obsfn::F, array_axes::A, buffer_axes::B
+    ) where {IsTimed, F, A, B}
+    return ArrayParameterObservedFunction{IsTimed, F, A, B}(obsfn, array_axes, buffer_axes)
+end
+
+function (apo::ArrayParameterObservedFunction{false})(p)
+    return _shape_array_observed(apo.obsfn(p), apo.array_axes)
+end
+function (apo::ArrayParameterObservedFunction{false})(buffer::AbstractArray, p)
+    return _fill_array_observed!(buffer, apo.buffer_axes, apo.obsfn, p)
+end
+function (apo::ArrayParameterObservedFunction{true})(p, t)
+    return _shape_array_observed(apo.obsfn(p, t), apo.array_axes)
+end
+function (apo::ArrayParameterObservedFunction{true})(buffer::AbstractArray, p, t)
+    return _fill_array_observed!(buffer, apo.buffer_axes, apo.obsfn, p, t)
+end
+
+function _observed_parameter_getter(sys, p, pofn, ::Val{Multiple}) where {Multiple}
+    if !is_time_dependent(sys)
+        return GetParameterObservedNoTime(pofn)
+    end
+    ts_idxs = _postprocess_tsidxs(get_all_timeseries_indexes(sys, p))
+    update_fn = Fix1Multiple(parameter_values_at_time, sys)
+    return GetParameterObserved{Multiple}(ts_idxs, update_fn, pofn)
+end
+
 function _getp(sys, ::ScalarSymbolic, ::SymbolicTypeTrait, p)
     if is_parameter(sys, p)
         idx = parameter_index(sys, p)
@@ -413,12 +466,7 @@ function _getp(sys, ::ScalarSymbolic, ::SymbolicTypeTrait, p)
         if pofn === nothing
             throw(ArgumentError("Index provider does not support `parameter_observed`; cannot use generate function for $p"))
         end
-        if !is_time_dependent(sys)
-            return GetParameterObservedNoTime(pofn)
-        end
-        ts_idxs = _postprocess_tsidxs(get_all_timeseries_indexes(sys, p))
-        update_fn = Fix1Multiple(parameter_values_at_time, sys)
-        return GetParameterObserved{false}(ts_idxs, update_fn, pofn)
+        return _observed_parameter_getter(sys, p, pofn, Val(false))
     end
     error("Invalid symbol $p for `getp`")
 end
@@ -697,32 +745,23 @@ for (t1, t2) in [
         supports_tuple = supports_tuple_observed(sys)
         p_arr = p isa Union{Tuple, NamedTuple} ? collect(p) : p
 
-        if num_observed == 0
+        pofn = if num_observed > 0
+            supports_tuple ? parameter_observed(sys, _p) : parameter_observed(sys, p_arr)
+        end
+        if pofn === nothing
             getter = MultipleParametersGetter(getters)
             if p isa NamedTuple
                 getter = AsParameterTupleWrapper{length(p), keys(p)}(getter)
             end
             return getter
-        else
-            pofn = supports_tuple ? parameter_observed(sys, _p) :
-                parameter_observed(sys, p_arr)
-            if pofn === nothing
-                return MultipleParametersGetter.(getters)
-            end
-            if is_time_dependent(sys)
-                ts_idxs = _postprocess_tsidxs(get_all_timeseries_indexes(sys, p_arr))
-                update_fn = Fix1Multiple(parameter_values_at_time, sys)
-                getter = GetParameterObserved{true}(ts_idxs, update_fn, pofn)
-            else
-                getter = GetParameterObservedNoTime(pofn)
-            end
-            if p isa Tuple && !supports_tuple
-                getter = AsParameterTupleWrapper{length(p)}(getter)
-            elseif p isa NamedTuple
-                getter = AsParameterTupleWrapper{length(p), keys(p)}(getter)
-            end
-            return getter
         end
+        getter = _observed_parameter_getter(sys, p_arr, pofn, Val(true))
+        if p isa Tuple && !supports_tuple
+            getter = AsParameterTupleWrapper{length(p)}(getter)
+        elseif p isa NamedTuple
+            getter = AsParameterTupleWrapper{length(p), keys(p)}(getter)
+        end
+        return getter
     end
 end
 
@@ -736,6 +775,18 @@ function _getp(sys, ::ArraySymbolic, ::SymbolicTypeTrait, p)
             )
         else
             return GetParameterIndex(idx)
+        end
+    elseif is_observed(sys, p)
+        pofn = parameter_observed(sys, p)
+        if pofn !== nothing
+            declared = observed_array_axes(sys, p)
+            array_axes = declared isa Tuple{Vararg{Base.OneTo}} ? declared : nothing
+            buffer_axes = array_axes === nothing && applicable(size, p) ?
+                map(Base.OneTo, size(p)) : array_axes
+            fn = ArrayParameterObservedFunction{is_time_dependent(sys)}(
+                pofn, array_axes, buffer_axes
+            )
+            return _observed_parameter_getter(sys, p, fn, Val(true))
         end
     end
     return getp(sys, collect(p))
