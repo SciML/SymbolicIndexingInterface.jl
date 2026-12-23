@@ -1,5 +1,6 @@
 using SymbolicIndexingInterface
 using StaticArrays
+using SparseArrays
 
 sys = SymbolCache([:x, :y, :z], [:a, :b, :c], :t)
 
@@ -237,4 +238,134 @@ end
         sys, IsbitsRemakeBuffer(1.0, 2.0, 3.0), [:x, :y], [1.0, 8.0]
     )
     @test isbits_equal_peel == IsbitsRemakeBuffer(1.0, 8.0, 3.0)
+end
+
+@testset "`remake_buffer` replaces a non-integer value with an integer" begin
+    sys = SymbolCache([:x], [:a], :t)
+    for idx in [:x, :a]
+        newbuf = remake_buffer(sys, [7.1], [idx], [6])
+        @test newbuf == [6]
+        @test newbuf isa Vector{Float64}
+    end
+end
+
+@testset "`remake_buffer` inserts into sparse buffers" begin
+    sys = SymbolCache([:x], [:a])
+    for (buf, val) in [
+            (sparsevec([2], [2.0], 3), 5.0),
+            (sparse([2], [1], [2.0], 2, 2), 5.0),
+            (sparse([2], [1], [2], 2, 2), 5.0f0),
+        ]
+        original = copy(buf)
+        newbuf = remake_buffer(sys, buf, (:x,), (val,))
+        @test newbuf isa Union{SparseVector, SparseMatrixCSC}
+        @test eltype(newbuf) == typeof(val)
+        @test newbuf[1] == 5
+        @test newbuf[2] == 2
+        @test nnz(newbuf) == 2
+        @test buf == original
+    end
+end
+
+mutable struct CountingBuffer{T} <: AbstractVector{T}
+    data::Vector{T}
+    updates::Int
+end
+Base.size(b::CountingBuffer) = size(b.data)
+Base.getindex(b::CountingBuffer, i::Int) = b.data[i]
+Base.setindex!(b::CountingBuffer, v, i::Int) = setindex!(b.data, v, i)
+Base.similar(b::CountingBuffer, ::Type{T}) where {T} = CountingBuffer(Vector{T}(undef, length(b)), 0)
+function SymbolicIndexingInterface.set_parameter!(b::CountingBuffer, val, idx)
+    b.data[idx] = val
+    return b.updates += 1
+end
+
+@testset "`remake_buffer` calls custom setters on the result" begin
+    sys = SymbolCache([:x], [:a])
+    buf = CountingBuffer([1.0, 2.0], 0)
+    newbuf = remake_buffer(sys, buf, (:a,), (3.0,))
+    @test newbuf isa CountingBuffer{Float64}
+    @test newbuf == [3.0, 2.0]
+    @test newbuf.updates == 1
+    @test buf.updates == 0
+end
+
+@testset "`remake_buffer` widening with single-pass indices" begin
+    sys = SymbolCache([:x])
+    buf = sparsevec([7.1, 2.0])
+    newbuf = remake_buffer(sys, buf, Iterators.Stateful([:x]), (6,))
+    @test newbuf isa SparseVector{Float64}
+    @test newbuf == [6, 2]
+    @test buf == [7.1, 2.0]
+end
+
+@testset "`remake_buffer` widening with a mask index" begin
+    sys = SymbolCache(Dict(:x => BitVector([true, false, true])))
+    newbuf = remake_buffer(sys, [7.1, 2.0, 9.1], (:x,), ([6, 8],))
+    @test newbuf isa Vector{Float64}
+    @test newbuf == [6, 2, 8]
+end
+
+mutable struct ChangeCountingBuffer{T} <: AbstractVector{T}
+    data::Vector{T}
+    changes::Int
+end
+Base.size(b::ChangeCountingBuffer) = size(b.data)
+Base.getindex(b::ChangeCountingBuffer, i::Int) = b.data[i]
+Base.setindex!(b::ChangeCountingBuffer, v, i::Int) = setindex!(b.data, v, i)
+Base.similar(b::ChangeCountingBuffer, ::Type{T}) where {T} = ChangeCountingBuffer(zeros(T, length(b)), 0)
+function SymbolicIndexingInterface.set_parameter!(b::ChangeCountingBuffer, val, idx)
+    if idx == 1 && b.data[idx] != val
+        b.changes += 1
+    end
+    return b.data[idx] = val
+end
+
+@testset "`remake_buffer` widening keeps old values" begin
+    sys = SymbolCache([:x], [:a, :b])
+    buf = ChangeCountingBuffer([7.0, 2.1], 0)
+    newbuf = remake_buffer(sys, buf, (:a, :b), (7, 6))
+    @test newbuf == [7, 6]
+    @test newbuf.changes == 0
+end
+
+@testset "`remake_buffer` with single-pass values" begin
+    sys = SymbolCache([:x, :y])
+    for idxs in ((:x,), Iterators.Stateful([:x]))
+        buf = [7.1, 2.0]
+        newbuf = remake_buffer(sys, buf, idxs, Iterators.Stateful(BigInt[6]))
+        @test isassigned(newbuf, 1)
+        @test newbuf == BigInt[6, 2]
+        @test buf == [7.1, 2.0]
+    end
+end
+
+@testset "`remake_buffer` widening with `missing`" begin
+    sys = SymbolCache([:x, :y])
+    buf = Union{Missing, Int}[missing, 2]
+    newbuf = remake_buffer(sys, buf, (:x,), (6,))
+    @test newbuf == [6, 2]
+    @test eltype(newbuf) == Union{Missing, Int}
+    @test isequal(buf, [missing, 2])
+    newbuf = remake_buffer(sys, Union{Missing, Int}[2, missing], (:x,), (6,))
+    @test isequal(newbuf, [6, missing])
+end
+
+@testset "`remake_buffer` widening keeps sparsity" begin
+    sys = SymbolCache([:x])
+    for (buf, val) in [
+            (sparsevec([1, 3], [7.1, 2.0], 100), BigInt(6)),
+            (sparsevec([1, 3], Union{Missing, Float64}[missing, 2.0], 100), BigFloat(6)),
+        ]
+        newbuf = remake_buffer(sys, buf, (:x,), (val,))
+        @test nnz(newbuf) == 2
+        @test newbuf[1] == 6
+        @test newbuf[3] == 2
+    end
+end
+
+@testset "`remake_buffer` widening abstract buffers" begin
+    sys = SymbolCache([:x, :y])
+    newbuf = remake_buffer(sys, Real[2, pi], (:x,), (6,))
+    @test newbuf == Real[6, pi]
 end

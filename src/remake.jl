@@ -30,6 +30,10 @@ also support indexes in `idxs`.
 function remake_buffer(sys, oldbuffer::AbstractArray, idxs, vals)
     # `similar` can change an `MArray` into a `SizedArray` for nonconcrete element types.
     if ArrayInterface.ismutable(oldbuffer) && !isa(oldbuffer, MArray)
+        # `vals` is read more than once, and may be a single-pass iterator
+        if !(vals isa Union{Tuple, AbstractArray})
+            vals = collect(vals)
+        end
         elT = Union{}
         for val in vals
             if val isa AbstractArray
@@ -40,14 +44,14 @@ function remake_buffer(sys, oldbuffer::AbstractArray, idxs, vals)
             elT = promote_type(elT, valT)
         end
 
-        newbuffer = similar(oldbuffer, elT)
-        copyto!(newbuffer, oldbuffer)
+        newbuffer = _copy_for_remake(oldbuffer, elT)
+        newT = eltype(newbuffer)
         for (k, v) in zip(idxs, vals)
             is_variable(sys, k) || is_parameter(sys, k) || continue
             if v isa AbstractArray
-                v = elT.(v)
+                v = convert.(newT, v)
             else
-                v = elT(v)
+                v = convert(newT, v)
             end
             setsym(sys, k)(newbuffer, v)
         end
@@ -56,6 +60,25 @@ function remake_buffer(sys, oldbuffer::AbstractArray, idxs, vals)
         newbuffer = similar_type(oldbuffer, eltype(mutbuffer))(mutbuffer)
     end
     return newbuffer
+end
+
+# Copy `oldbuffer` into a buffer of element type `T`. If an old value does not fit,
+# even one which is about to be replaced, widen the element type to hold it.
+function _copy_for_remake(oldbuffer, ::Type{T}) where {T}
+    newbuffer = similar(oldbuffer, T)
+    if eltype(oldbuffer) === T
+        copyto!(newbuffer, oldbuffer)
+        return newbuffer
+    end
+    try
+        copyto!(newbuffer, oldbuffer)
+        return newbuffer
+    catch err
+        err isa Union{InexactError, MethodError} || rethrow()
+    end
+    widebuffer = similar(oldbuffer, promote_type(T, eltype(oldbuffer)))
+    copyto!(widebuffer, oldbuffer)
+    return widebuffer
 end
 
 # We don't support `Dict`s as value providers. If we get a `Dict`,
