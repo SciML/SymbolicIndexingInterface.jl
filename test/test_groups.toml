@@ -12,3 +12,9 @@ versions = ["lts", "1", "pre"]
 
 [QA]
 versions = ["lts", "1"]
+
+# Tests.yml runs this group in a job of its own, with `check-bounds: auto`, so it has no
+# versions in the generated matrix.
+[Enzyme]
+versions = []
+in_all = false

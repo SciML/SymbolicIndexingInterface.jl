@@ -27,12 +27,14 @@ allvariables
 
 ```@docs
 symbolic_container
+name_to_symbolic
 ```
 
 #### Observed equation handling
 
 ```@docs
 observed
+observed_array_axes
 parameter_observed
 ```
 

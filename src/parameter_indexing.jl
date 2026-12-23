@@ -1,5 +1,5 @@
 """
-    getp(indp, sym)
+    getp(indp, sym; inbounds = false)
 
 Return a function that takes an value provider, and returns the value of the
 parameter `sym`. The value provider has to at least store the values of parameters
@@ -34,19 +34,32 @@ apply:
   parameter values, and can be accessed at specific indices in the timeseries.
 - A mix of timeseries and non-timeseries parameters: The function can _only_ be used on
   non-timeseries objects and will return the value of each parameter at in the object.
+
+Set `inbounds = true` to permit eliding an `Int` or `CartesianIndex` bounds check when
+the value provider is an `Array` or tuple of built-in machine numbers (`Bool`, fixed-width
+integers, `Float16`, `Float32`, `Float64`, or complex values of those floating-point
+types). The caller must ensure the resolved index is valid for each buffer passed to the
+getter. Custom providers, observed expressions, parameter histories, and collections of
+getters retain their usual checks.
 """
-function getp(sys, p)
+function getp(sys, p; inbounds = false)
     symtype = symbolic_type(p)
     elsymtype = symbolic_type(eltype(p))
-    return _getp(sys, symtype, elsymtype, p)
+    getter = _getp(sys, symtype, elsymtype, p)
+    return inbounds ? _inbounds_indexer(getter) : getter
 end
 
-struct GetParameterIndex{I} <: AbstractParameterGetIndexer
+struct GetParameterIndex{I, Inbounds} <: AbstractParameterGetIndexer
     idx::I
 end
 
-is_indexer_timeseries(::Type{GetParameterIndex{I}}) where {I} = IndexerNotTimeseries()
-function is_indexer_timeseries(::Type{GetParameterIndex{I}}) where {
+GetParameterIndex(idx::I) where {I} = GetParameterIndex{I, false}(idx)
+function _inbounds_indexer(gpi::GetParameterIndex{I}) where {I <: ScalarBufferIndex}
+    return GetParameterIndex{I, true}(gpi.idx)
+end
+
+is_indexer_timeseries(::Type{<:GetParameterIndex}) = IndexerNotTimeseries()
+function is_indexer_timeseries(::Type{<:GetParameterIndex{I}}) where {
         I <:
         ParameterTimeseriesIndex,
     }
@@ -55,14 +68,20 @@ end
 function indexer_timeseries_index(gpi::GetParameterIndex{<:ParameterTimeseriesIndex})
     return gpi.idx.timeseries_idx
 end
-function (gpi::GetParameterIndex)(::IsTimeseriesTrait, prob)
+@inline function _read_parameter_index(gpi::GetParameterIndex{I, Inbounds}, prob) where {I, Inbounds}
+    if Inbounds
+        return _scalar_inbounds(parameter_values, prob, gpi.idx)
+    end
     return parameter_values(prob, gpi.idx)
+end
+function (gpi::GetParameterIndex)(::IsTimeseriesTrait, prob)
+    return _read_parameter_index(gpi, prob)
 end
 function (gpi::GetParameterIndex)(::IsTimeseriesTrait, prob, arg)
-    return parameter_values(prob, gpi.idx)
+    return _read_parameter_index(gpi, prob)
 end
 function (gpi::GetParameterIndex)(::Timeseries, prob, args)
-    return parameter_values(prob, gpi.idx)
+    return _read_parameter_index(gpi, prob)
 end
 function (gpi::GetParameterIndex{<:ParameterTimeseriesIndex})(::Timeseries, prob)
     return get_parameter_timeseries_collection(prob)[gpi.idx]
@@ -148,6 +167,9 @@ struct GetParameterTimeseriesIndex{
 end
 
 is_indexer_timeseries(::Type{G}) where {G <: GetParameterTimeseriesIndex} = IndexerBoth()
+function _inbounds_indexer(gpti::GetParameterTimeseriesIndex)
+    return GetParameterTimeseriesIndex(_inbounds_indexer(gpti.param_idx), gpti.param_timeseries_idx)
+end
 function indexer_timeseries_index(gpti::GetParameterTimeseriesIndex)
     return indexer_timeseries_index(gpti.param_timeseries_idx)
 end
@@ -724,6 +746,10 @@ struct ParameterHookWrapper{S, O} <: AbstractSetIndexer
     original_index::O
 end
 
+function _inbounds_indexer(phw::ParameterHookWrapper)
+    return ParameterHookWrapper(_inbounds_indexer(phw.setter), phw.original_index)
+end
+
 function (phw::ParameterHookWrapper)(prob, args...)
     res = phw.setter(prob, args...)
     finalize_parameters_hook!(prob, phw.original_index)
@@ -731,7 +757,7 @@ function (phw::ParameterHookWrapper)(prob, args...)
 end
 
 """
-    setp(indp, sym)
+    setp(indp, sym; run_hook = true, inbounds = false)
 
 Return a function that takes a value provider and a value, and sets the parameter `sym`
 to that value. Note that `sym` can be an index, a symbolic variable, or an array/tuple of
@@ -741,22 +767,33 @@ Requires that the value provider implement [`parameter_values`](@ref) and the re
 collection be a mutable reference to the parameter object. In case `parameter_values`
 cannot return such a mutable reference, or additional actions need to be performed when
 updating parameters, [`set_parameter!`](@ref) must be implemented.
+
+Set `inbounds = true` to permit eliding an `Int` or `CartesianIndex` bounds check when
+writing a built-in machine number into an `Array` of built-in machine numbers. The
+caller must ensure the resolved index is valid on every call. Custom providers, the
+parameter finalization hook, and grouped setters retain their usual checks.
 """
-function setp(sys, p; run_hook = true)
+function setp(sys, p; run_hook = true, inbounds = false)
     symtype = symbolic_type(p)
     elsymtype = symbolic_type(eltype(p))
-    return if run_hook
-        return ParameterHookWrapper(_setp(sys, symtype, elsymtype, p), p)
-    else
-        _setp(sys, symtype, elsymtype, p)
-    end
+    setter = _setp(sys, symtype, elsymtype, p)
+    setter = inbounds ? _inbounds_indexer(setter) : setter
+    return run_hook ? ParameterHookWrapper(setter, p) : setter
 end
 
-struct SetParameterIndex{I} <: AbstractSetIndexer
+struct SetParameterIndex{I, Inbounds} <: AbstractSetIndexer
     idx::I
 end
 
-function (spi::SetParameterIndex)(prob, val)
+SetParameterIndex(idx::I) where {I} = SetParameterIndex{I, false}(idx)
+function _inbounds_indexer(spi::SetParameterIndex{I}) where {I <: ScalarBufferIndex}
+    return SetParameterIndex{I, true}(spi.idx)
+end
+
+function (spi::SetParameterIndex{I, Inbounds})(prob, val) where {I, Inbounds}
+    if Inbounds
+        return _scalar_inbounds(set_parameter!, prob, val, spi.idx)
+    end
     return set_parameter!(prob, val, spi.idx)
 end
 
