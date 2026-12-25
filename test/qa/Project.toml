@@ -1,5 +1,6 @@
 [deps]
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
+EnzymeCore = "f151be2c-9106-41f4-ab19-57ee4f262869"
 JET = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
 PrettyTables = "08abe8d2-0d0c-5749-adfa-8a2ac140af0d"
 SafeTestsets = "1bc83da4-3b8d-516f-aca4-4fe02f6d838f"
@@ -9,6 +10,7 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [compat]
 Aqua = "0.8"
+EnzymeCore = "0.8.16"
 JET = "0.9, 0.10, 0.11, 0.12"
 PrettyTables = "3"
 SafeTestsets = "0.0.1, 0.1"
