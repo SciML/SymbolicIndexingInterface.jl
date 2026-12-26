@@ -416,11 +416,7 @@ for (t1, t2) in [
             return getter
         else
             obs = supports_tuple ? observed(sys, sym) : observed(sys, sym_arr)
-            getter = if is_time_dependent(sys)
-                TimeDependentObservedFunction{is_markovian(sys)}(ts_idxs, obs)
-            else
-                TimeIndependentObservedFunction(obs)
-            end
+            getter = TimeDependentObservedFunction{is_markovian(sys)}(ts_idxs, obs)
             if sym isa Tuple && !supports_tuple
                 getter = AsTupleWrapper{length(sym)}(getter)
             elseif sym isa NamedTuple
