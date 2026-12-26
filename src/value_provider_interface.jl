@@ -416,21 +416,7 @@ end
 struct ParameterTimeseriesValueIndexMismatchError{P <: IsTimeseriesTrait} <: Exception
     valp::Any
     indexer::Any
-    args::Any
 
-    function ParameterTimeseriesValueIndexMismatchError{Timeseries}(valp, indexer, args)
-        if is_parameter_timeseries(valp) != Timeseries()
-            throw(
-                ArgumentError(
-                    """
-                        This should never happen. Expected parameter timeseries value provider, \
-                    got $(valp). Open an issue in SymbolicIndexingInterface.jl with an MWE.
-                    """
-                )
-            )
-        end
-        return new{Timeseries}(valp, indexer, args)
-    end
     function ParameterTimeseriesValueIndexMismatchError{NotTimeseries}(valp, indexer)
         if is_parameter_timeseries(valp) != NotTimeseries()
             throw(
@@ -453,18 +439,8 @@ struct ParameterTimeseriesValueIndexMismatchError{P <: IsTimeseriesTrait} <: Exc
                 )
             )
         end
-        return new{NotTimeseries}(valp, indexer, nothing)
+        return new{NotTimeseries}(valp, indexer)
     end
-end
-
-function Base.showerror(io::IO, err::ParameterTimeseriesValueIndexMismatchError{Timeseries})
-    return print(
-        io, """
-            Invalid indexing operation: tried to access object of type $(typeof(err.valp)) \
-        (which is a parameter timeseries object) with non-timeseries indexer \
-        $(err.indexer) at index $(err.args) in the timeseries.
-        """
-    )
 end
 
 function Base.showerror(
