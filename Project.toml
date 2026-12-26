@@ -19,9 +19,7 @@ SymbolicIndexingInterfacePrettyTablesExt = "PrettyTables"
 [compat]
 Accessors = "0.1.44"
 AllocCheck = "0.2"
-Aqua = "0.8"
 ArrayInterface = "7.26"
-JET = "0.9, 0.10, 0.11, 0.12"
 PrettyTables = "3.3"
 PrecompileTools = "1.2.1"
 RuntimeGeneratedFunctions = "0.5.21"
@@ -36,8 +34,6 @@ julia = "1.10"
 
 [extras]
 AllocCheck = "9b6a8646-10ed-4001-bbdc-1d2f46dfbb1a"
-Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
-JET = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
 SafeTestsets = "1bc83da4-3b8d-516f-aca4-4fe02f6d838f"
 SciMLTesting = "09d9d899-5365-40a9-917a-5f67fddea283"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
@@ -46,4 +42,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 Zygote = "e88e6eb3-aa80-5325-afca-941959d7151f"
 
 [targets]
-test = ["AllocCheck", "Aqua", "JET", "Test", "SafeTestsets", "SciMLTesting", "SparseArrays", "StaticArrays", "Zygote"]
+test = ["AllocCheck", "Test", "SafeTestsets", "SciMLTesting", "SparseArrays", "StaticArrays", "Zygote"]
