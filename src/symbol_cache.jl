@@ -212,12 +212,11 @@ is_observed(::SymbolCache, ::Tuple{Vararg{Expr}}) = true
 
 # TODO: Make this less hacky
 struct ExpressionSearcher
-    parameters::Set{Symbol}
     declared::Set{Symbol}
     fnbody::Expr
 end
 
-ExpressionSearcher() = ExpressionSearcher(Set{Symbol}(), Set{Symbol}(), Expr(:block))
+ExpressionSearcher() = ExpressionSearcher(Set{Symbol}(), Expr(:block))
 
 function (exs::ExpressionSearcher)(sys, expr::Expr)
     for arg in expr.args
@@ -234,7 +233,6 @@ function (exs::ExpressionSearcher)(sys, sym::Symbol)
         push!(exs.fnbody.args, :($sym = u[$idx]))
     elseif is_parameter(sys, sym)
         idx = parameter_index(sys, sym)
-        push!(exs.parameters, sym)
         push!(exs.fnbody.args, :($sym = parameter_values(p, $idx)))
     elseif is_independent_variable(sys, sym)
         push!(exs.fnbody.args, :($sym = t))
@@ -317,8 +315,6 @@ end
 
 function parameter_observed(sc::SymbolCache, expr::Expr)
     if is_time_dependent(sc)
-        exs = ExpressionSearcher()
-        exs(sc, expr)
         return let fn = observed(sc, expr)
             f1(p, t) = fn(nothing, p, t)
         end
@@ -336,9 +332,6 @@ function parameter_observed(sc::SymbolCache, exprs::Union{AbstractArray, Tuple})
         end
     end
     if is_time_dependent(sc)
-        exs = ExpressionSearcher()
-        exs(sc, to_expr(exprs))
-
         return let oop = observed(sc, to_expr(exprs)), iip = inplace_observed(sc, exprs)
             f1(p, t) = oop(nothing, p, t)
             f1(buffer, p, t) = iip(buffer, nothing, p, t)
