@@ -871,3 +871,15 @@ end
     @test getter(sol) == [[5 9; 4 4], [2 12; 10 25]]
     @test getter(sol, 2) == [2 12; 10 25]
 end
+
+@testset "getsym with mixed integer and observed selectors" begin
+    sys = SymbolCache([:x, :y], [], :t)
+    point = ProblemState(; u = [1.0, 9.0], p = Float64[], t = 0.0)
+
+    @test getsym(sys, 1)(point) == 1.0
+    @test getsym(sys, :(2 * y))(point) == 18.0
+    @test getsym(sys, Any[1, :y])(point) == [1.0, 9.0]
+    @test getsym(sys, Any[:x, :(2 * y)])(point) == [1.0, 18.0]
+    @test getsym(sys, Any[1, :(2 * y)])(point) == [1.0, 18.0]
+    @test getsym(sys, Any[:(2 * y), 2])(point) == [18.0, 9.0]
+end
