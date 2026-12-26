@@ -34,7 +34,7 @@ function remake_buffer(sys, oldbuffer::AbstractArray, idxs, vals)
         if !(vals isa Union{Tuple, AbstractArray})
             vals = collect(vals)
         end
-        elT = Union{}
+        elT = isempty(vals) ? eltype(oldbuffer) : Union{}
         for val in vals
             if val isa AbstractArray
                 valT = eltype(val)
