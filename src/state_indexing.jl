@@ -376,6 +376,9 @@ for (t1, t2) in [
             return MultipleGetters(ContinuousTimeseries(), sym)
         end
         sym_arr = sym isa Union{Tuple, NamedTuple} ? collect(sym) : sym
+        # `observed` on the whole collection needs every entry to be a symbol or an
+        # expression; a collection that also holds plain indices is built elementwise.
+        all_symbolic = all(s -> !(symbolic_type(s) isa NotSymbolic), sym)
         supports_tuple = supports_tuple_observed(sys)
         num_observed = 0
         for s in sym
@@ -383,7 +386,7 @@ for (t1, t2) in [
             num_observed > 1 && break # exit early, we only need to know whether 0, 1, or more
         end
         if !is_time_dependent(sys)
-            if num_observed == 0 || num_observed == 1 && sym isa Tuple
+            if num_observed == 0 || num_observed == 1 && sym isa Tuple || !all_symbolic
                 return MultipleGetters(nothing, getsym.((sys,), sym))
             else
                 obs = supports_tuple ? observed(sys, sym) : observed(sys, sym_arr)
@@ -406,7 +409,8 @@ for (t1, t2) in [
             ts_idxs = collect(ts_idxs)
         end
 
-        if num_observed == 0 || num_observed == 1 && sym isa Union{Tuple, NamedTuple}
+        if num_observed == 0 || num_observed == 1 && sym isa Union{Tuple, NamedTuple} ||
+                !all_symbolic
             _sym = sym isa NamedTuple ? Tuple(sym) : sym
             getters = getsym.((sys,), _sym)
             getter = MultipleGetters(ts_idxs, getters)
