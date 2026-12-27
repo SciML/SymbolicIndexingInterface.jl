@@ -287,6 +287,48 @@ dval = fs.p[4]
 bidx = timeseries_parameter_index(sys, :b)
 cidx = timeseries_parameter_index(sys, :c)
 
+struct ArrayParameter{I, T}
+    idx::I
+    timeseries_idx::T
+end
+SymbolicIndexingInterface.symbolic_type(::Type{<:ArrayParameter}) = ArraySymbolic()
+SymbolicIndexingInterface.is_parameter(::SymbolCache, ::ArrayParameter) = true
+SymbolicIndexingInterface.parameter_index(::SymbolCache, p::ArrayParameter) = p.idx
+SymbolicIndexingInterface.is_timeseries_parameter(::SymbolCache, p::ArrayParameter) =
+    p.timeseries_idx !== nothing
+SymbolicIndexingInterface.timeseries_parameter_index(::SymbolCache, p::ArrayParameter) =
+    p.timeseries_idx
+
+@testset "ArraySymbolic parameter timeseries" begin
+    snapshots = [[2.5, 8.0], [5.0, 7.0], [7.5, 6.0]]
+    history = MyDiffEqArray([0.0, 0.1, 0.2], snapshots)
+    point = MyParameterObject([6.0, 7.5, 10.0, 30.0], [[2, 1]])
+    sol = FakeSolution(
+        sys, fs.u, fs.t, point, ParameterTimeseriesCollection([history], point)
+    )
+    @test getp(sys, :b)(point) == 7.5
+    @test getp(sys, :b)(sol) == [2.5, 5.0, 7.5]
+    @test getp(sys, ArrayParameter([2, 1], ParameterTimeseriesIndex(1, [1, 2])))(sol) ==
+        snapshots
+    @test getp(sys, ArrayParameter([2 1], nothing))(point) == [7.5 6.0]
+
+    sym = ArrayParameter([2, 1], [ParameterTimeseriesIndex(1, i) for i in 1:2])
+    getter = getp(sys, sym)
+    @test getter(point) == [7.5, 6.0]
+    @test getter(sol) == snapshots
+    @test getter(sol, 2) == [5.0, 7.0]
+    @test getter(sol, [3, 1]) == [[7.5, 6.0], [2.5, 8.0]]
+    @test getter([zeros(2) for _ in snapshots], sol) == snapshots
+    @test getp(sys, (sym, :d))(point) == ([7.5, 6.0], 30.0)
+
+    matrix = ArrayParameter([2 1], reshape(sym.timeseries_idx, 1, 2))
+    @test getp(sys, matrix)(sol, 2) == [5.0 7.0]
+    empty = ArrayParameter(Int[], ParameterTimeseriesIndex{Int, Int}[])
+    @test getp(sys, empty)(sol) == Float64[]
+    mixed = ArrayParameter([2, 3], [bidx, cidx])
+    @test_throws ArgumentError getp(sys, mixed)
+end
+
 # IndexerNotTimeseries
 for (sym, val, buffer, check_inference) in [
         (:a, aval, nothing, true),
