@@ -46,6 +46,9 @@ function remake_buffer(sys, oldbuffer::AbstractArray, idxs, vals)
 
         newbuffer = _copy_for_remake(oldbuffer, elT)
         newT = eltype(newbuffer)
+        if _remake_integer_indices!(sys, newbuffer, idxs, vals)
+            return newbuffer
+        end
         for (k, v) in zip(idxs, vals)
             is_variable(sys, k) || is_parameter(sys, k) || continue
             if v isa AbstractArray
@@ -60,6 +63,38 @@ function remake_buffer(sys, oldbuffer::AbstractArray, idxs, vals)
         newbuffer = similar_type(oldbuffer, eltype(mutbuffer))(mutbuffer)
     end
     return newbuffer
+end
+
+_remake_integer_indices!(sys, buffer, idxs, vals) = false
+
+# Only snapshot ordinary integer mappings and inputs without custom iteration,
+# conversion, or setter callbacks. The snapshot is rebuilt for every remake.
+@inline function _remake_integer_indices!(
+        sys::SymbolCache{<:Union{Nothing, Dict{<:Any, Int}}, <:Union{Nothing, Dict{<:Any, Int}}},
+        buffer::Array{<:MachineNumber},
+        idxs::Union{Array{Int}, Tuple{Vararg{Int}}, UnitRange{Int}, StepRange{Int, Int}},
+        vals::Union{Array{<:MachineNumber}, Tuple{Vararg{MachineNumber}}}
+    )
+    min(length(idxs), length(vals)) >= 16 || return false
+    vars = sys.variables
+    params = sys.parameters
+    n = (vars === nothing ? 0 : length(vars)) + (params === nothing ? 0 : length(params))
+    n >= 128 || return false
+
+    _remake_integer_indices!(buffer, idxs, vals, vars, params, n)
+    return true
+end
+
+@noinline function _remake_integer_indices!(buffer, idxs, vals, vars, params, n)
+    indices = Set{Int}()
+    sizehint!(indices, n)
+    vars === nothing || union!(indices, values(vars))
+    params === nothing || union!(indices, values(params))
+    for (k, v) in zip(idxs, vals)
+        k in indices || continue
+        buffer[k] = v
+    end
+    return nothing
 end
 
 # Copy `oldbuffer` into a buffer of element type `T`. If an old value does not fit,
