@@ -82,3 +82,41 @@ vals = setter(probs[1], 1, buf)
 @test vals[2] == [0.1, 2.0, 3.0]
 
 @test_throws ErrorException setter(probs[1], 4, buf)
+
+struct BatchedTestSymbol
+    id::Int
+    label::Symbol
+end
+
+SymbolicIndexingInterface.symbolic_type(::Type{BatchedTestSymbol}) = ScalarSymbolic()
+Base.isequal(x::BatchedTestSymbol, y::BatchedTestSymbol) = x.id == y.id
+Base.hash(::BatchedTestSymbol, h::UInt) = hash(BatchedTestSymbol, h)
+
+@testset "BatchedInterface union order and equality" begin
+    empty_cache = SymbolCache()
+    empty_batch = BatchedInterface((empty_cache, Symbol[]))
+    @test isempty(variable_symbols(empty_batch))
+    @test isempty(associated_systems(empty_batch))
+
+    first_x = BatchedTestSymbol(1, :first)
+    alias_x = BatchedTestSymbol(1, :alias)
+    other = BatchedTestSymbol(2, :first)
+    first_symbols = Any[first_x, :b, :c, :d, other]
+    second_symbols = Any[alias_x, :d, :e]
+    first_cache = SymbolCache(first_symbols)
+    second_cache = SymbolCache([:e], [alias_x, :d])
+    batch = BatchedInterface(
+        (first_cache, first_symbols), (second_cache, second_symbols)
+    )
+    @test all(variable_symbols(batch) .=== Any[first_x, :b, :c, :d, other, :e])
+    @test associated_systems(batch) == [1, 1, 1, 1, 1, 2]
+    @test variable_index(batch, alias_x) == 1
+
+    first_prob = ProblemState(; u = [1.0, 2.0, 3.0, 4.0, 5.0])
+    second_prob = ProblemState(; u = [6.0], p = [7.0, 8.0])
+    @test (@inferred getsym(batch)(first_prob, second_prob)) == [1, 2, 3, 4, 5, 6]
+    setsym(batch)(first_prob, second_prob, [10, 20, 30, 40, 50, 60])
+    @test state_values(first_prob) == [10, 20, 30, 40, 50]
+    @test state_values(second_prob) == [60]
+    @test parameter_values(second_prob) == [10, 40]
+end

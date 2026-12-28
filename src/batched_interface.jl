@@ -42,6 +42,7 @@ end
 
 function BatchedInterface(syssyms::Tuple...)
     symbol_order = []
+    symbol_positions = nothing
     associated_systems = Int[]
     associated_indexes = []
     isstate = BitVector()
@@ -71,25 +72,31 @@ function BatchedInterface(syssyms::Tuple...)
             end
         end
         for sym in allsyms
-            if !is_variable(sys, sym) && !is_parameter(sys, sym)
+            state = is_variable(sys, sym)
+            if !state && !is_parameter(sys, sym)
                 error("Only variables and parameters allowed in BatchedInterface.")
             end
-            if !any(isequal(sym), symbol_order)
+            idx = state ? variable_index(sys, sym) : parameter_index(sys, sym)
+            next_position = length(symbol_order) + 1
+            # Avoid allocating a dictionary for small unions. The linear search is
+            # bounded to four entries, even when selectors contain duplicates.
+            if symbol_positions === nothing && next_position > 4
+                symbol_positions = Dict{Any, Int}(zip(symbol_order, eachindex(symbol_order)))
+            end
+            position = if symbol_positions === nothing
+                something(findfirst(isequal(sym), symbol_order), next_position)
+            else
+                get!(symbol_positions, sym, next_position)
+            end
+            if position == next_position
                 push!(symbol_order, sym)
                 push!(associated_systems, i)
-                push!(isstate, is_variable(sys, sym))
-                if isstate[end]
-                    push!(associated_indexes, variable_index(sys, sym))
-                else
-                    push!(associated_indexes, parameter_index(sys, sym))
-                end
+                push!(isstate, state)
+                push!(associated_indexes, idx)
             end
-            push!(symbol_subset, findfirst(isequal(sym), symbol_order))
-            push!(system_isstate, is_variable(sys, sym))
-            push!(
-                symbol_indexes,
-                system_isstate[end] ? variable_index(sys, sym) : parameter_index(sys, sym)
-            )
+            push!(symbol_subset, position)
+            push!(system_isstate, state)
+            push!(symbol_indexes, idx)
         end
         push!(system_to_symbol_subset, symbol_subset)
         push!(system_to_symbol_indexes, identity.(symbol_indexes))
