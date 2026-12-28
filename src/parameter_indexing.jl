@@ -731,6 +731,14 @@ function _getp(sys, ::ArraySymbolic, ::SymbolicTypeTrait, p)
         idx = parameter_index(sys, p)
         if is_timeseries_parameter(sys, p)
             ts_idx = timeseries_parameter_index(sys, p)
+            if ts_idx isa AbstractArray{<:ParameterTimeseriesIndex}
+                isempty(ts_idx) && return GetParameterIndex(idx)
+                series = first(ts_idx).timeseries_idx
+                if !all(i -> isequal(i.timeseries_idx, series), ts_idx)
+                    throw(ArgumentError(lazy"All elements of array parameter `$p` must belong to the same timeseries"))
+                end
+                ts_idx = ParameterTimeseriesIndex(series, map(i -> i.parameter_idx, ts_idx))
+            end
             return GetParameterTimeseriesIndex(
                 GetParameterIndex(idx), GetParameterIndex(ts_idx)
             )
