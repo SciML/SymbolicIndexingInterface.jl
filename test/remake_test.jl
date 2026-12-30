@@ -369,3 +369,27 @@ end
     newbuf = remake_buffer(sys, Real[2, pi], (:x,), (6,))
     @test newbuf == Real[6, pi]
 end
+
+@testset "`remake_buffer` with integer selectors and sparse mappings" begin
+    for dict in (Dict, IdDict)
+        vars = dict(Symbol(:x, i) => i for i in 1:2:255)
+        params = dict(:p => 2)
+        sys = SymbolCache(vars, params)
+        buf = zeros(256)
+        idxs = [1, 2, 3, 4, 5, 6, 7, 7, 0, 257, typemax(Int), 258:262...]
+        vals = collect(1.0:length(idxs))
+        expected = copy(buf)
+        expected[[1, 2, 3, 5, 7]] .= [1, 2, 3, 5, 8]
+        @test remake_buffer(sys, buf, idxs, vals) == expected
+        @test iszero(buf)
+
+        vars[:x1] = 4
+        params[:p] = 6
+        expected[[1, 2, 4, 6]] .= [0, 0, 4, 6]
+        @test remake_buffer(sys, buf, idxs, vals) == expected
+        @test remake_buffer(sys, buf, Int[], vals) == buf
+
+        vars[:x1] = typemax(Int)
+        @test_throws BoundsError remake_buffer(sys, buf, idxs, vals)
+    end
+end
