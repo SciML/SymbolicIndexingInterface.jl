@@ -75,6 +75,16 @@ end
 
 @test isnothing(remake_buffer(sys, nothing, [], []))
 
+@testset "`remake_buffer` without replacements: $arrType" for arrType in
+    [Vector, SVector{3}, MVector{3}, SizedVector{3}]
+
+    buf = arrType([1.0, 2.0, 3.0])
+    newbuf = remake_buffer(sys, buf, [], [])
+    @test newbuf == buf
+    @test typeof(newbuf) == typeof(buf)
+    @test arrType <: SVector || newbuf !== buf # should not alias
+end
+
 @testset "`remake_buffer` with `Dict`" begin
     sys = nothing
     buf = Dict("a" => 1, "b" => 2)
